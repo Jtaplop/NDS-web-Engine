@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import struct
 from typing import Any
 
-from .bmd0 import parse_bmd0
+from .bmd0 import apply_edge_chamfer_to_bmd, compute_batch_bounds_center, parse_bmd0
 from .btx0 import BTX0File
 from .gen5_text import TextFile
 from .narc import NARCArchive
@@ -197,6 +198,51 @@ def _build_chunk_preview(raw_chunk: bytes | bytearray | memoryview) -> str:
     return "".join(out)
 
 
+def _find_repeated_foliage_candidates(
+    width: int,
+    height: int,
+    tiles: list[dict[str, Any]],
+    buildings: list[dict[str, Any]],
+) -> set[int]:
+    """Identify building/prop model_ids repeated >= 3 times over non-walkable tiles with grass/open neighbors."""
+    if width <= 0 or height <= 0 or not tiles or not buildings:
+        return set()
+    counts = Counter(b["model_id"] for b in buildings)
+    repeated_ids = {mid for mid, cnt in counts.items() if cnt >= 3}
+    if not repeated_ids:
+        return set()
+
+    tile_map = {(t["x"], t["y"]): t for t in tiles}
+    candidates: set[int] = set()
+    for mid in repeated_ids:
+        insts = [b for b in buildings if b["model_id"] == mid]
+        valid_non_walkable = 0
+        has_open_or_grass_surround = False
+        for b in insts:
+            gx = int(b["x"] + width * 0.5)
+            gz = int(b["z"] + height * 0.5)
+            t_here = tile_map.get((gx, gz))
+            if t_here is None or t_here["walkable"]:
+                continue
+            valid_non_walkable += 1
+            for dy in (-2, -1, 0, 1, 2):
+                for dx in (-2, -1, 0, 1, 2):
+                    if dx == 0 and dy == 0:
+                        continue
+                    nt = tile_map.get((gx + dx, gz + dy))
+                    if nt is None:
+                        continue
+                    beh = nt["behavior"]
+                    if beh in (2, 3, 4, 5, 6, 7, 11, 12, 13) or nt["walkable"]:
+                        if abs(dx) <= 1 and abs(dy) <= 1:
+                            has_open_or_grass_surround = True
+                        elif beh in (2, 3, 4, 5, 6, 7, 11, 12, 13):
+                            has_open_or_grass_surround = True
+        if valid_non_walkable >= 3 and has_open_or_grass_surround:
+            candidates.add(mid)
+    return candidates
+
+
 def _match_btx_texture(tex_name: str | None, mat_name: str, btx: BTX0File):
     """Find best matching BTX0Texture for a BMD0 material."""
     candidates: list[str] = []
@@ -251,6 +297,8 @@ class MapsStore:
         self.narc_cache: dict[str, NARCArchive] = narc_cache if narc_cache is not None else {}
         self._loc_names_cache: tuple[bytes, list[str]] | None = None
         self._headers_cache: tuple[bytes, bytes, list[dict[str, Any]]] | None = None
+        self._btx_cache: dict[int, tuple[bytes, BTX0File]] = {}
+        self._foliage_candidate_models: set[int] = set()
 
     def _get_narc(self, path: str) -> NARCArchive:
         norm = path.lstrip("/")
@@ -653,6 +701,12 @@ class MapsStore:
             b_sec = memoryview(raw)[offsets[nsec - 1] : offsets[nsec]]
             buildings = _parse_buildings_section(b_sec)
 
+        repeated_foliage_ids = _find_repeated_foliage_candidates(width, height, tiles, buildings)
+        if repeated_foliage_ids:
+            self._foliage_candidate_models.update(repeated_foliage_ids)
+        for b in buildings:
+            b["is_foliage_candidate"] = b["model_id"] in repeated_foliage_ids
+
         chunk_headers = self._find_headers_for_chunk(chunk_id)
         default_texture_id = chunk_headers[0]["texture_id"] if chunk_headers else 0
 
@@ -666,6 +720,7 @@ class MapsStore:
             "trailing_bytes": trailing_bytes,
             "tiles": tiles,
             "buildings": buildings,
+            "foliage_candidate_model_ids": sorted(repeated_foliage_ids),
             "headers": chunk_headers,
             "default_texture_id": default_texture_id,
         }
@@ -720,7 +775,13 @@ class MapsStore:
             raise IndexError(
                 f"texture_id {texture_id} out of range (0..{len(tex_narc) - 1})"
             )
-        return tex_narc, BTX0File.from_bytes(tex_narc[texture_id])
+        raw = tex_narc[texture_id]
+        cached = self._btx_cache.get(texture_id)
+        if cached is not None and cached[0] is raw:
+            return tex_narc, cached[1]
+        btx = BTX0File.from_bytes(raw)
+        self._btx_cache[texture_id] = (raw, btx)
+        return tex_narc, btx
 
     def list_textures(self, texture_id: int) -> dict[str, Any]:
         """List all textures and palettes inside BTX0 archive a/0/1/4[texture_id]."""
@@ -743,6 +804,50 @@ class MapsStore:
         _narc, btx = self._get_btx0(texture_id)
         return btx.render_texture_png(tex_index, pal_index=pal_index, scale=scale)
 
+    def render_texture_hd_png(
+        self,
+        texture_id: int,
+        tex_index: int,
+        pal_index: int | None = None,
+        scale: int = 2,
+    ) -> bytes:
+        """Render a CIELAB bilateral filtered HD texture PNG."""
+        _narc, btx = self._get_btx0(texture_id)
+        return btx.render_texture_hd_png(tex_index, pal_index=pal_index, scale=scale)
+
+    def render_texture_normal_png(
+        self,
+        texture_id: int,
+        tex_index: int,
+        pal_index: int | None = None,
+        scale: int = 1,
+    ) -> bytes:
+        """Render a tangent-space Sobel/Scharr normal map PNG."""
+        _narc, btx = self._get_btx0(texture_id)
+        return btx.render_texture_normal_png(tex_index, pal_index=pal_index, scale=scale)
+
+    def render_texture_emissive_with_flag(
+        self,
+        texture_id: int,
+        tex_index: int,
+        pal_index: int | None = None,
+        scale: int = 1,
+    ) -> tuple[bytes, bool]:
+        """Render night emissive mask PNG plus `has_emissive` flag."""
+        _narc, btx = self._get_btx0(texture_id)
+        return btx.render_texture_emissive_with_flag(tex_index, pal_index=pal_index, scale=scale)
+
+    def render_texture_emissive_png(
+        self,
+        texture_id: int,
+        tex_index: int,
+        pal_index: int | None = None,
+        scale: int = 1,
+    ) -> bytes:
+        """Render a night emissive mask PNG."""
+        _narc, btx = self._get_btx0(texture_id)
+        return btx.render_texture_emissive_png(tex_index, pal_index=pal_index, scale=scale)
+
     def replace_texture_png(
         self,
         texture_id: int,
@@ -759,7 +864,9 @@ class MapsStore:
             pal_index=pal_index,
             update_palette=update_palette,
         )
-        tex_narc[texture_id] = btx.to_bytes()
+        updated_bytes = btx.to_bytes()
+        tex_narc[texture_id] = updated_bytes
+        self._btx_cache[texture_id] = (updated_bytes, btx)
         return {
             "texture_id": texture_id,
             **result,
@@ -778,7 +885,7 @@ class MapsStore:
         raw = chunks_narc[chunk_id]
         magic, nsec, offsets = _parse_chunk_sections(raw)
         sec0 = memoryview(raw)[offsets[0] : offsets[1]]
-        bmd = parse_bmd0(sec0)
+        bmd = parse_bmd0(sec0, chamfer=False)
 
         grid_w = 32
         grid_h = 32
@@ -799,7 +906,7 @@ class MapsStore:
         elif default_texture_id is not None:
             tex_narc = self._get_narc(TEXTURES_NARC)
             if 0 <= default_texture_id < len(tex_narc):
-                btx = BTX0File.from_bytes(tex_narc[default_texture_id])
+                _narc, btx = self._get_btx0(default_texture_id)
 
         if btx is None and bmd.get("has_embedded_tex0"):
             tex0_off = bmd["embedded_tex0_offset"]
@@ -808,47 +915,73 @@ class MapsStore:
                 wrapped = b"BTX0" + struct.pack("<HHIHHI", 0xFEFF, 1, 20 + len(tex0_slice), 16, 1, 20) + tex0_slice
                 btx = BTX0File.from_bytes(wrapped)
 
+        # Pre-match textures to identify foliage/cutout batches before topological edge chamfer
+        non_solid_tex_names: set[str] = set()
+        batch_semantics: list[tuple[Any, int | None, dict[str, Any] | None]] = []
+        for batch in bmd["batches"]:
+            tex_obj = None
+            pal_idx = None
+            sem = None
+            if btx is not None:
+                tex_obj = _match_btx_texture(batch["tex_name"], batch["material_name"], btx)
+                if tex_obj is not None:
+                    pal_idx = _match_btx_palette(batch["pal_name"], tex_obj, btx)
+                    sem = btx.analyze_texture_semantics(tex_obj.index, pal_index=pal_idx)
+                    if sem["is_foliage_color"] or sem["zero_alpha_frac"] >= 0.40:
+                        if batch.get("tex_name"):
+                            non_solid_tex_names.add(batch["tex_name"].casefold())
+                        non_solid_tex_names.add(tex_obj.name.casefold())
+            batch_semantics.append((tex_obj, pal_idx, sem))
+
+        apply_edge_chamfer_to_bmd(bmd, skip_tex_names=non_solid_tex_names)
+
         textures_out: list[dict[str, Any]] = []
         seen_tex_keys: set[str] = set()
         batches_out: list[dict[str, Any]] = []
         matched_batches = 0
 
-        for batch in bmd["batches"]:
+        for batch, (tex_obj, pal_idx, sem) in zip(bmd["batches"], batch_semantics):
             tex_key: str | None = None
-            if btx is not None:
-                tex_obj = _match_btx_texture(batch["tex_name"], batch["material_name"], btx)
-                if tex_obj is not None:
-                    matched_batches += 1
-                    pal_idx = _match_btx_palette(batch["pal_name"], tex_obj, btx)
-                    rs = bool(batch["repeat_s"])
-                    rt = bool(batch["repeat_t"])
-                    fs = bool(batch["flip_s"])
-                    ft = bool(batch["flip_t"])
-                    pal_tag = str(pal_idx) if pal_idx is not None else "none"
-                    tex_key = f"t{tex_obj.index}_p{pal_tag}_r{int(rs)}{int(rt)}_f{int(fs)}{int(ft)}"
-                    if tex_key not in seen_tex_keys:
-                        seen_tex_keys.add(tex_key)
-                        url: str | None = None
-                        if resolved_tex_id is not None:
-                            url = f"/api/textures/{resolved_tex_id}/{tex_obj.index}.png?scale=1"
-                            if pal_idx is not None:
-                                url += f"&pal_index={pal_idx}"
-                        textures_out.append(
-                            {
-                                "tex_key": tex_key,
-                                "tex_index": tex_obj.index,
-                                "pal_index": pal_idx,
-                                "name": tex_obj.name,
-                                "width": tex_obj.width,
-                                "height": tex_obj.height,
-                                "repeat_s": rs,
-                                "repeat_t": rt,
-                                "flip_s": fs,
-                                "flip_t": ft,
-                                "url": url,
-                            }
-                        )
+            is_foliage = False
+            if tex_obj is not None and sem is not None:
+                matched_batches += 1
+                is_foliage = bool(sem["is_foliage_color"])
+                rs = bool(batch["repeat_s"])
+                rt = bool(batch["repeat_t"])
+                fs = bool(batch["flip_s"])
+                ft = bool(batch["flip_t"])
+                pal_tag = str(pal_idx) if pal_idx is not None else "none"
+                tex_key = f"t{tex_obj.index}_p{pal_tag}_r{int(rs)}{int(rt)}_f{int(fs)}{int(ft)}"
+                if tex_key not in seen_tex_keys:
+                    seen_tex_keys.add(tex_key)
+                    url: str | None = None
+                    if resolved_tex_id is not None:
+                        url = f"/api/textures/{resolved_tex_id}/{tex_obj.index}.png?scale=1"
+                        if pal_idx is not None:
+                            url += f"&pal_index={pal_idx}"
+                    has_emissive = bool(sem["has_emissive"])
+                    textures_out.append(
+                        {
+                            "tex_key": tex_key,
+                            "tex_index": tex_obj.index,
+                            "pal_index": pal_idx,
+                            "name": tex_obj.name,
+                            "width": tex_obj.width,
+                            "height": tex_obj.height,
+                            "repeat_s": rs,
+                            "repeat_t": rt,
+                            "flip_s": fs,
+                            "flip_t": ft,
+                            "url": url,
+                            "hd_url": f"{url}&hd=1" if url else None,
+                            "normal_url": f"{url}&map=normal" if url else None,
+                            "emissive_url": f"{url}&map=emissive" if (url and has_emissive) else None,
+                            "has_emissive": has_emissive,
+                            "is_foliage_tex": bool(sem["is_foliage_color"]),
+                        }
+                    )
 
+            foliage_center = compute_batch_bounds_center(batch) if is_foliage else None
             batches_out.append(
                 {
                     "material_name": batch["material_name"],
@@ -858,6 +991,8 @@ class MapsStore:
                     "cull_mode": batch["cull_mode"],
                     "cull_bits": batch.get("cull_bits", 2),
                     "has_gx_normals": batch.get("has_gx_normals", False),
+                    "is_foliage": is_foliage,
+                    "foliage_center": foliage_center,
                     "vertex_count": batch["vertex_count"],
                     "triangle_count": batch["triangle_count"],
                     "positions": batch["positions"],

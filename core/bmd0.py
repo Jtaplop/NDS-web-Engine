@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 import math
 import struct
@@ -438,14 +439,21 @@ class _BatchAccumulator:
         v0, n0 = va
         v1, n1 = vb
         v2, n2 = vc
+        p0 = (v0[0], v0[1], v0[2])
+        p1 = (v1[0], v1[1], v1[2])
+        p2 = (v2[0], v2[1], v2[2])
+        if p0 == p1 or p1 == p2 or p0 == p2:
+            return
         if n0 is None or n1 is None or n2 is None:
-            fn = _compute_face_normal((v0[0], v0[1], v0[2]), (v1[0], v1[1], v1[2]), (v2[0], v2[1], v2[2]))
+            fn = _compute_face_normal(p0, p1, p2)
             n0 = n0 if n0 is not None else fn
             n1 = n1 if n1 is not None else fn
             n2 = n2 if n2 is not None else fn
         ia = self._add_vertex(v0, n0)
         ib = self._add_vertex(v1, n1)
         ic = self._add_vertex(v2, n2)
+        if ia == ib or ib == ic or ia == ic:
+            return
         self.indices.extend((ia, ib, ic))
 
     def emit_primitive(
@@ -893,7 +901,607 @@ def _parse_single_model(buf: memoryview, m_abs: int, model_name: str) -> dict[st
     }
 
 
-def parse_bmd0(data: bytes | bytearray | memoryview) -> dict[str, Any]:
+_NON_SOLID_BATCH_TOKENS: tuple[str, ...] = (
+    "kage", "shadow", "water", "mizu", "umi", "ike", "shore", "zanami",
+    "ki0", "grass", "kusa", "hana", "leaf", "tree", "plant_tex4", "thicket",
+    "hikari", "kira", "biri", "mado", "saku", "hata", "kumo",
+    "r01_sp", "r01_su", "r01_au", "r01_wi",
+)
+
+
+def _vkey(x: float, y: float, z: float) -> tuple[float, float, float]:
+    return (round(x, 2), round(y, 2), round(z, 2))
+
+
+def _tri_normal_and_area(
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    p2: tuple[float, float, float],
+) -> tuple[tuple[float, float, float], float]:
+    abx, aby, abz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    acx, acy, acz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+    nx = aby * acz - abz * acy
+    ny = abz * acx - abx * acz
+    nz = abx * acy - aby * acx
+    ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if ln < 1e-7:
+        return (0.0, 1.0, 0.0), 0.0
+    inv = 1.0 / ln
+    return (nx * inv, ny * inv, nz * inv), 0.5 * ln
+
+
+def _is_architectural_solid_batch(
+    batch: dict[str, Any],
+    skip_tex_names: set[str] | None = None,
+) -> bool:
+    """Return True if a batch represents solid architectural geometry suitable for edge chamfer."""
+    if batch.get("alpha", 1.0) < 0.98:
+        return False
+    if batch.get("cull_mode") == "none":
+        return False
+    if batch.get("is_foliage"):
+        return False
+    tex_name = (batch.get("tex_name") or "").casefold()
+    if skip_tex_names and tex_name and tex_name in skip_tex_names:
+        return False
+    mat_low = f"{batch.get('material_name') or ''} {tex_name}".lower()
+    if any(tok in mat_low for tok in _NON_SOLID_BATCH_TOKENS):
+        return False
+    return True
+
+
+def compute_batch_bounds_center(batch: dict[str, Any]) -> list[float] | None:
+    """Compute bounding-box center [cx, cy, cz] of a batch's positions."""
+    pos = batch.get("positions") or ()
+    if len(pos) < 3:
+        return None
+    min_x = min_y = min_z = float("inf")
+    max_x = max_y = max_z = float("-inf")
+    for i in range(0, len(pos), 3):
+        x, y, z = pos[i], pos[i + 1], pos[i + 2]
+        if x < min_x:
+            min_x = x
+        if x > max_x:
+            max_x = x
+        if y < min_y:
+            min_y = y
+        if y > max_y:
+            max_y = y
+        if z < min_z:
+            min_z = z
+        if z > max_z:
+            max_z = z
+    return [
+        round(0.5 * (min_x + max_x), 4),
+        round(0.5 * (min_y + max_y), 4),
+        round(0.5 * (min_z + max_z), 4),
+    ]
+
+
+def _interp_tri_attrs(
+    tri_pts: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]],
+    tri_fn: tuple[float, float, float],
+    tri_vidxs: tuple[int, int, int],
+    uvs: list[float],
+    cols: list[float],
+    orig_vi: int,
+    target_p: tuple[float, float, float],
+) -> tuple[tuple[float, float], tuple[float, float, float]]:
+    """Interpolate UV and vertex color inside a triangle using clamped barycentric coordinates."""
+    p0, p1, p2 = tri_pts
+    e0 = (p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2])
+    c_tot = (
+        e0[1] * (p2[2] - p0[2]) - e0[2] * (p2[1] - p0[1]),
+        e0[2] * (p2[0] - p0[0]) - e0[0] * (p2[2] - p0[2]),
+        e0[0] * (p2[1] - p0[1]) - e0[1] * (p2[0] - p0[0]),
+    )
+    denom = c_tot[0] * tri_fn[0] + c_tot[1] * tri_fn[1] + c_tot[2] * tri_fn[2]
+    if abs(denom) < 1e-6:
+        return (uvs[orig_vi * 2], uvs[orig_vi * 2 + 1]), (
+            cols[orig_vi * 3],
+            cols[orig_vi * 3 + 1],
+            cols[orig_vi * 3 + 2],
+        )
+
+    def _bary(pa: tuple[float, float, float], pb: tuple[float, float, float]) -> float:
+        ex, ey, ez = pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]
+        px_v, py_v, pz_v = target_p[0] - pa[0], target_p[1] - pa[1], target_p[2] - pa[2]
+        cx = ey * pz_v - ez * py_v
+        cy = ez * px_v - ex * pz_v
+        cz = ex * py_v - ey * px_v
+        return (cx * tri_fn[0] + cy * tri_fn[1] + cz * tri_fn[2]) / denom
+
+    w2 = max(0.0, min(1.0, _bary(p0, p1)))
+    w0 = max(0.0, min(1.0, _bary(p1, p2)))
+    w1 = max(0.0, min(1.0, _bary(p2, p0)))
+    ws = w0 + w1 + w2
+    if ws < 1e-6:
+        return (uvs[orig_vi * 2], uvs[orig_vi * 2 + 1]), (
+            cols[orig_vi * 3],
+            cols[orig_vi * 3 + 1],
+            cols[orig_vi * 3 + 2],
+        )
+    w0 /= ws
+    w1 /= ws
+    w2 /= ws
+    i0, i1, i2 = tri_vidxs
+    u = w0 * uvs[i0 * 2] + w1 * uvs[i1 * 2] + w2 * uvs[i2 * 2]
+    v = w0 * uvs[i0 * 2 + 1] + w1 * uvs[i1 * 2 + 1] + w2 * uvs[i2 * 2 + 1]
+    r = w0 * cols[i0 * 3] + w1 * cols[i1 * 3] + w2 * cols[i2 * 3]
+    g = w0 * cols[i0 * 3 + 1] + w1 * cols[i1 * 3 + 1] + w2 * cols[i2 * 3 + 1]
+    b = w0 * cols[i0 * 3 + 2] + w1 * cols[i1 * 3 + 2] + w2 * cols[i2 * 3 + 2]
+    return (u, v), (r, g, b)
+
+
+def _apply_edge_chamfer(
+    batches: list[dict[str, Any]],
+    skip_tex_names: set[str] | None = None,
+    inset: float = 0.70,
+    max_growth_ratio: float = 0.24,
+) -> list[dict[str, Any]]:
+    """Apply a conservative 1-step topological edge chamfer on architectural solid batches."""
+    total_orig_tris = sum(b.get("triangle_count", 0) for b in batches)
+    if total_orig_tris < 4:
+        return batches
+
+    norm_skip = {s.casefold() for s in skip_tex_names} if skip_tex_names else None
+    solid_flags = [_is_architectural_solid_batch(b, norm_skip) for b in batches]
+    if not any(solid_flags):
+        return batches
+
+    # Extract triangles and build a shared spatial adjacency map across all solid batches
+    batch_tris: dict[int, list[tuple[tuple[int, int, int], tuple[tuple[float, float, float], ...], tuple[float, float, float], float, tuple[float, float, float]]]] = {}
+    global_edge_map: dict[
+        tuple[tuple[float, float, float], tuple[float, float, float]],
+        list[tuple[int, int, tuple[float, float, float], tuple[float, float, float]]],
+    ] = defaultdict(list)
+    vkey_tris: dict[tuple[float, float, float], list[tuple[int, int]]] = defaultdict(list)
+    vert_min_edge: dict[tuple[float, float, float], float] = defaultdict(lambda: 1e9)
+
+    for bi, batch in enumerate(batches):
+        if not solid_flags[bi]:
+            continue
+        pos = batch["positions"]
+        idx = batch["indices"]
+        n_tris = len(idx) // 3
+        if n_tris < 2:
+            solid_flags[bi] = False
+            continue
+        tlist = []
+        for ti in range(n_tris):
+            i0, i1, i2 = idx[ti * 3], idx[ti * 3 + 1], idx[ti * 3 + 2]
+            p0 = (pos[i0 * 3], pos[i0 * 3 + 1], pos[i0 * 3 + 2])
+            p1 = (pos[i1 * 3], pos[i1 * 3 + 1], pos[i1 * 3 + 2])
+            p2 = (pos[i2 * 3], pos[i2 * 3 + 1], pos[i2 * 3 + 2])
+            fn, area = _tri_normal_and_area(p0, p1, p2)
+            cent = ((p0[0] + p1[0] + p2[0]) / 3.0, (p0[1] + p1[1] + p2[1]) / 3.0, (p0[2] + p1[2] + p2[2]) / 3.0)
+            tlist.append(((i0, i1, i2), (p0, p1, p2), fn, area, cent))
+            if area < 1e-4:
+                continue
+            ks = (_vkey(*p0), _vkey(*p1), _vkey(*p2))
+            ps = (p0, p1, p2)
+            for vk in ks:
+                vkey_tris[vk].append((bi, ti))
+            for e in range(3):
+                ka, kb = ks[e], ks[(e + 1) % 3]
+                if ka == kb:
+                    continue
+                elen = math.dist(ps[e], ps[(e + 1) % 3])
+                if elen < vert_min_edge[ka]:
+                    vert_min_edge[ka] = elen
+                if elen < vert_min_edge[kb]:
+                    vert_min_edge[kb] = elen
+                ek = (ka, kb) if ka < kb else (kb, ka)
+                pa, pb = (ps[e], ps[(e + 1) % 3]) if ka < kb else (ps[(e + 1) % 3], ps[e])
+                global_edge_map[ek].append((bi, ti, pa, pb))
+        batch_tris[bi] = tlist
+
+    # Detect convex architectural hard edges (dihedral angle 75..105 deg)
+    candidates: list[tuple[float, tuple[tuple[float, float, float], tuple[float, float, float]]]] = []
+    for ek, adj in global_edge_map.items():
+        if len(adj) != 2:
+            continue
+        bi0, ti0, pa, pb = adj[0]
+        bi1, ti1, _, _ = adj[1]
+        if bi0 == bi1 and ti0 == ti1:
+            continue
+        _, _, n0, a0, c0 = batch_tris[bi0][ti0]
+        _, _, n1, a1, c1 = batch_tris[bi1][ti1]
+        dot = max(-1.0, min(1.0, n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]))
+        ang = math.degrees(math.acos(dot))
+        if not (75.0 <= ang <= 105.0):
+            continue
+        elen = math.dist(pa, pb)
+        if elen < 2.5:
+            continue
+        alt0 = (2.0 * a0) / elen
+        alt1 = (2.0 * a1) / elen
+        if alt0 < 1.2 or alt1 < 1.2:
+            continue
+        # Only chamfer outer convex architectural edges
+        if (c1[0] - c0[0]) * n0[0] + (c1[1] - c0[1]) * n0[1] + (c1[2] - c0[2]) * n0[2] >= -1e-4:
+            continue
+        score = elen * min(alt0, alt1)
+        candidates.append((score, ek))
+
+    if not candidates:
+        return batches
+
+    # Cap selected edges so total triangle growth stays strictly < 25%
+    eff_ratio = min(max_growth_ratio, 0.21 if total_orig_tris > 60 else 0.24)
+    max_edges = max(0, int(math.floor(total_orig_tris * eff_ratio)) // 2)
+    if max_edges <= 0:
+        return batches
+
+    candidates.sort(key=lambda item: -item[0])
+    sel_edges = {ek for _sc, ek in candidates[:max_edges]}
+
+    # Global connected-component union-find per vkey over UNCHAMFERED edges so no cracks ever form
+    tri_comp_at_vkey: dict[tuple[tuple[float, float, float], int, int], int] = {}
+    comp_tris: dict[tuple[tuple[float, float, float], int], list[tuple[int, int]]] = defaultdict(list)
+
+    for vk, bt_list in vkey_tris.items():
+        if len(bt_list) == 1:
+            bti = bt_list[0]
+            tri_comp_at_vkey[(vk, bti[0], bti[1])] = 0
+            comp_tris[(vk, 0)].append(bti)
+            continue
+        parent = {bti: bti for bti in bt_list}
+
+        def _find(x: tuple[int, int]) -> tuple[int, int]:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def _union(a: tuple[int, int], b: tuple[int, int]) -> None:
+            ra, rb = _find(a), _find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        bt_set = set(bt_list)
+        for ek, adj in global_edge_map.items():
+            if ek[0] != vk and ek[1] != vk:
+                continue
+            if ek in sel_edges or len(adj) < 2:
+                continue
+            base_bt = (adj[0][0], adj[0][1])
+            if base_bt not in bt_set:
+                continue
+            for other in adj[1:]:
+                obt = (other[0], other[1])
+                if obt in bt_set:
+                    _union(base_bt, obt)
+
+        roots: dict[tuple[int, int], int] = {}
+        for bti in bt_list:
+            r = _find(bti)
+            cid = roots.get(r)
+            if cid is None:
+                cid = len(roots)
+                roots[r] = cid
+            tri_comp_at_vkey[(vk, bti[0], bti[1])] = cid
+            comp_tris[(vk, cid)].append(bti)
+
+    # Pre-index selected edges touching each vkey
+    sel_edges_by_vkey: dict[tuple[float, float, float], list[Any]] = defaultdict(list)
+    for ek in sel_edges:
+        sel_edges_by_vkey[ek[0]].append(ek)
+        sel_edges_by_vkey[ek[1]].append(ek)
+
+    # Compute inward displacement per (vk, comp_id)
+    comp_offset: dict[tuple[tuple[float, float, float], int], tuple[float, float, float]] = {}
+    comp_normal: dict[tuple[tuple[float, float, float], int], tuple[float, float, float]] = {}
+
+    for (vk, cid), ctlist in comp_tris.items():
+        ax = ay = az = 0.0
+        for bi, ti in ctlist:
+            fn = batch_tris[bi][ti][2]
+            ax += fn[0]
+            ay += fn[1]
+            az += fn[2]
+        aln = math.sqrt(ax * ax + ay * ay + az * az)
+        if aln < 1e-6:
+            comp_offset[(vk, cid)] = (0.0, 0.0, 0.0)
+            comp_normal[(vk, cid)] = (0.0, 1.0, 0.0)
+            continue
+        an = (ax / aln, ay / aln, az / aln)
+        comp_normal[(vk, cid)] = an
+
+        # Pin components spanning > 35 deg across unchamfered hard edges
+        if any(
+            batch_tris[bi][ti][2][0] * an[0]
+            + batch_tris[bi][ti][2][1] * an[1]
+            + batch_tris[bi][ti][2][2] * an[2]
+            < 0.82
+            for bi, ti in ctlist
+        ):
+            comp_offset[(vk, cid)] = (0.0, 0.0, 0.0)
+            continue
+
+        ctset = set(ctlist)
+        dx = dy = dz = 0.0
+        seen_dirs: list[tuple[float, float, float]] = []
+        min_alt = 1e9
+        for ek in sel_edges_by_vkey.get(vk, ()):
+            adj = global_edge_map[ek]
+            for bi, ti, pa, pb in adj:
+                if (bi, ti) not in ctset:
+                    continue
+                _, _, fn, area, cent = batch_tris[bi][ti]
+                elen = math.dist(pa, pb)
+                if elen < 1e-6:
+                    continue
+                alt = (2.0 * area) / elen
+                if alt < min_alt:
+                    min_alt = alt
+                ex, ey, ez = (pb[0] - pa[0]) / elen, (pb[1] - pa[1]) / elen, (pb[2] - pa[2]) / elen
+                px_d = fn[1] * ez - fn[2] * ey
+                py_d = fn[2] * ex - fn[0] * ez
+                pz_d = fn[0] * ey - fn[1] * ex
+                pln = math.sqrt(px_d * px_d + py_d * py_d + pz_d * pz_d)
+                if pln < 1e-6:
+                    continue
+                px_d /= pln
+                py_d /= pln
+                pz_d /= pln
+                midx = 0.5 * (pa[0] + pb[0])
+                midy = 0.5 * (pa[1] + pb[1])
+                midz = 0.5 * (pa[2] + pb[2])
+                if (cent[0] - midx) * px_d + (cent[1] - midy) * py_d + (cent[2] - midz) * pz_d < 0.0:
+                    px_d, py_d, pz_d = -px_d, -py_d, -pz_d
+                if any(px_d * sx + py_d * sy + pz_d * sz > 0.95 for sx, sy, sz in seen_dirs):
+                    continue
+                seen_dirs.append((px_d, py_d, pz_d))
+                dx += px_d
+                dy += py_d
+                dz += pz_d
+
+        if not seen_dirs:
+            comp_offset[(vk, cid)] = (0.0, 0.0, 0.0)
+            continue
+
+        step = min(inset, 0.18 * vert_min_edge[vk], 0.25 * min_alt)
+        disp_x, disp_y, disp_z = dx * step, dy * step, dz * step
+        disp_len = math.sqrt(disp_x * disp_x + disp_y * disp_y + disp_z * disp_z)
+        max_disp = min(1.45 * inset, 0.22 * vert_min_edge[vk], 0.30 * min_alt)
+        if disp_len > max_disp and disp_len > 1e-6:
+            sf = max_disp / disp_len
+            disp_x *= sf
+            disp_y *= sf
+            disp_z *= sf
+        comp_offset[(vk, cid)] = (disp_x, disp_y, disp_z)
+
+    # Prepare per-batch output buffers and vertex deduplication
+    out_batches: list[dict[str, Any]] = []
+    batch_bufs: dict[int, tuple[list[float], list[float], list[float], list[float], list[int], dict[tuple[float, ...], int]]] = {}
+    tri_displaced: dict[tuple[int, int, tuple[float, float, float]], tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float], tuple[float, float, float], int]] = {}
+
+    def _add_out_vert(
+        bi: int,
+        p: tuple[float, float, float],
+        n: tuple[float, float, float],
+        uv: tuple[float, float],
+        col: tuple[float, float, float],
+    ) -> int:
+        npos, nnorm, nuv, ncol, _nidx, vcache = batch_bufs[bi]
+        rp = (round(p[0], 4), round(p[1], 4), round(p[2], 4))
+        rn = (round(n[0], 4), round(n[1], 4), round(n[2], 4))
+        ruv = (round(uv[0], 4), round(uv[1], 4))
+        rc = (round(col[0], 3), round(col[1], 3), round(col[2], 3))
+        key = (*rp, *rn, *ruv, *rc)
+        idx_v = vcache.get(key)
+        if idx_v is not None:
+            return idx_v
+        idx_v = len(npos) // 3
+        vcache[key] = idx_v
+        npos.extend(rp)
+        nnorm.extend(rn)
+        nuv.extend(ruv)
+        ncol.extend(rc)
+        return idx_v
+
+    for bi, batch in enumerate(batches):
+        if not solid_flags[bi] or bi not in batch_tris:
+            continue
+        batch_bufs[bi] = ([], [], [], [], [], {})
+        norm = batch["normals"]
+        uvs = batch["uvs"]
+        cols = batch["colors"]
+        nidx = batch_bufs[bi][4]
+
+        for ti, (vidxs, ps, fn, area, _cent) in enumerate(batch_tris[bi]):
+            if area < 1e-4:
+                continue
+            out_vs: list[int] = []
+            new_ps: list[tuple[float, float, float]] = []
+            for slot in range(3):
+                vi = vidxs[slot]
+                p = ps[slot]
+                vk = _vkey(*p)
+                cid = tri_comp_at_vkey.get((vk, bi, ti), 0)
+                ox, oy, oz = comp_offset.get((vk, cid), (0.0, 0.0, 0.0))
+                np_p = (p[0] + ox, p[1] + oy, p[2] + oz)
+                new_ps.append(np_p)
+                uv_i, col_i = _interp_tri_attrs(ps, fn, vidxs, uvs, cols, vi, np_p)
+                n_i = (norm[vi * 3], norm[vi * 3 + 1], norm[vi * 3 + 2])
+                tri_displaced[(bi, ti, vk)] = (np_p, n_i, uv_i, col_i, cid)
+                out_vs.append(_add_out_vert(bi, np_p, n_i, uv_i, col_i))
+            _, n_area = _tri_normal_and_area(new_ps[0], new_ps[1], new_ps[2])
+            if n_area >= 1e-5:
+                nidx.extend(out_vs)
+
+    # Emit chamfer strip quads for selected edges
+    for ek in sel_edges:
+        adj = global_edge_map[ek]
+        bi0, ti0, _, _ = adj[0]
+        bi1, ti1, _, _ = adj[1]
+        ka, kb = ek
+        da0 = tri_displaced.get((bi0, ti0, ka))
+        db0 = tri_displaced.get((bi0, ti0, kb))
+        da1 = tri_displaced.get((bi1, ti1, ka))
+        db1 = tri_displaced.get((bi1, ti1, kb))
+        if not (da0 and db0 and da1 and db1):
+            continue
+        pa0, _na0, uva0, cola0, _ = da0
+        pb0, _nb0, uvb0, colb0, _ = db0
+        pa1, _na1, uva1, cola1, _ = da1
+        pb1, _nb1, uvb1, colb1, _ = db1
+        if pa0 == pa1 and pb0 == pb1:
+            continue
+
+        fn0, a0 = batch_tris[bi0][ti0][2], batch_tris[bi0][ti0][3]
+        fn1, a1 = batch_tris[bi1][ti1][2], batch_tris[bi1][ti1][3]
+        ax, ay, az = fn0[0] + fn1[0], fn0[1] + fn1[1], fn0[2] + fn1[2]
+        aln = math.sqrt(ax * ax + ay * ay + az * az)
+        if aln < 1e-6:
+            continue
+        avg_n = (ax / aln, ay / aln, az / aln)
+
+        # Assign cross-batch chamfer strip to the larger-area face's batch with single-island UVs
+        target_bi = bi0 if a0 >= a1 else bi1
+        if bi0 != bi1:
+            if target_bi == bi0:
+                uva1_use, uvb1_use, cola1_use, colb1_use = uva0, uvb0, cola0, colb0
+                uva0_use, uvb0_use, cola0_use, colb0_use = uva0, uvb0, cola0, colb0
+            else:
+                uva0_use, uvb0_use, cola0_use, colb0_use = uva1, uvb1, cola1, colb1
+                uva1_use, uvb1_use, cola1_use, colb1_use = uva1, uvb1, cola1, colb1
+        else:
+            uva0_use, uvb0_use, cola0_use, colb0_use = uva0, uvb0, cola0, colb0
+            uva1_use, uvb1_use, cola1_use, colb1_use = uva1, uvb1, cola1, colb1
+
+        va0 = _add_out_vert(target_bi, pa0, fn0, uva0_use, cola0_use)
+        vb0 = _add_out_vert(target_bi, pb0, fn0, uvb0_use, colb0_use)
+        va1 = _add_out_vert(target_bi, pa1, fn1, uva1_use, cola1_use)
+        vb1 = _add_out_vert(target_bi, pb1, fn1, uvb1_use, colb1_use)
+        tidx = batch_bufs[target_bi][4]
+
+        tn, tarea = _tri_normal_and_area(pa0, pb0, pb1)
+        if tarea >= 1e-5:
+            if tn[0] * avg_n[0] + tn[1] * avg_n[1] + tn[2] * avg_n[2] >= 0.0:
+                tidx.extend((va0, vb0, vb1))
+                if _tri_normal_and_area(pa0, pb1, pa1)[1] >= 1e-5:
+                    tidx.extend((va0, vb1, va1))
+            else:
+                tidx.extend((va0, vb1, vb0))
+                if _tri_normal_and_area(pa0, pa1, pb1)[1] >= 1e-5:
+                    tidx.extend((va0, va1, vb1))
+        elif _tri_normal_and_area(pa0, pb0, pa1)[1] >= 1e-5:
+            tn2, _ = _tri_normal_and_area(pa0, pb0, pa1)
+            if tn2[0] * avg_n[0] + tn2[1] * avg_n[1] + tn2[2] * avg_n[2] >= 0.0:
+                tidx.extend((va0, vb0, va1))
+            else:
+                tidx.extend((va0, va1, vb0))
+
+    # Emit 3-way corner cap triangles where 3 chamfered components meet
+    for vk, bt_list in vkey_tris.items():
+        shifted_pts: dict[int, tuple[int, tuple[float, float, float], tuple[float, float, float], tuple[float, float], tuple[float, float, float]]] = {}
+        for bi, ti in bt_list:
+            d = tri_displaced.get((bi, ti, vk))
+            if d is not None:
+                p_d, n_d, uv_d, col_d, cid_d = d
+                if cid_d not in shifted_pts:
+                    shifted_pts[cid_d] = (bi, p_d, comp_normal.get((vk, cid_d), n_d), uv_d, col_d)
+        if len(shifted_pts) == 3:
+            items = list(shifted_pts.values())
+            tbi, p0, n0, uv0, c0 = items[0]
+            _b1, p1, n1, _uv1, c1 = items[1]
+            _b2, p2, n2, _uv2, c2 = items[2]
+            if p0 == p1 or p1 == p2 or p0 == p2:
+                continue
+            cn, carea = _tri_normal_and_area(p0, p1, p2)
+            if carea < 1e-5:
+                continue
+            ax, ay, az = n0[0] + n1[0] + n2[0], n0[1] + n1[1] + n2[1], n0[2] + n1[2] + n2[2]
+            aln = math.sqrt(ax * ax + ay * ay + az * az)
+            if aln < 1e-6:
+                continue
+            avg_cn = (ax / aln, ay / aln, az / aln)
+            iv0 = _add_out_vert(tbi, p0, avg_cn, uv0, c0)
+            iv1 = _add_out_vert(tbi, p1, avg_cn, uv0, c1)
+            iv2 = _add_out_vert(tbi, p2, avg_cn, uv0, c2)
+            tidx = batch_bufs[tbi][4]
+            if cn[0] * avg_cn[0] + cn[1] * avg_cn[1] + cn[2] * avg_cn[2] >= 0.0:
+                tidx.extend((iv0, iv1, iv2))
+            else:
+                tidx.extend((iv0, iv2, iv1))
+
+    for bi, batch in enumerate(batches):
+        buf = batch_bufs.get(bi)
+        if buf is None:
+            out_batches.append(batch)
+            continue
+        npos, nnorm, nuv, ncol, nidx, _ = buf
+        nb = dict(batch)
+        nb["positions"] = npos
+        nb["normals"] = nnorm
+        nb["uvs"] = nuv
+        nb["colors"] = ncol
+        nb["indices"] = nidx
+        nb["vertex_count"] = len(npos) // 3
+        nb["triangle_count"] = len(nidx) // 3
+        out_batches.append(nb)
+
+    return out_batches
+
+
+def apply_edge_chamfer_to_bmd(
+    bmd: dict[str, Any],
+    skip_tex_names: set[str] | None = None,
+    inset: float = 0.70,
+    max_growth_ratio: float = 0.24,
+) -> dict[str, Any]:
+    """Run `_apply_edge_chamfer` over parsed BMD0 batches and refresh vertex/triangle/bounds metadata."""
+    batches = _apply_edge_chamfer(
+        bmd["batches"],
+        skip_tex_names=skip_tex_names,
+        inset=inset,
+        max_growth_ratio=max_growth_ratio,
+    )
+    min_x = min_y = min_z = float("inf")
+    max_x = max_y = max_z = float("-inf")
+    total_verts = 0
+    total_tris = 0
+    for b in batches:
+        pos = b["positions"]
+        total_verts += b["vertex_count"]
+        total_tris += b["triangle_count"]
+        for i in range(0, len(pos), 3):
+            x, y, z = pos[i], pos[i + 1], pos[i + 2]
+            if x < min_x:
+                min_x = x
+            if x > max_x:
+                max_x = x
+            if y < min_y:
+                min_y = y
+            if y > max_y:
+                max_y = y
+            if z < min_z:
+                min_z = z
+            if z > max_z:
+                max_z = z
+    if total_verts == 0:
+        min_x = max_x = min_y = max_y = min_z = max_z = 0.0
+    bmd["batches"] = batches
+    bmd["vertex_count"] = total_verts
+    bmd["triangle_count"] = total_tris
+    bmd["bounds"] = {
+        "min_x": round(min_x, 4),
+        "max_x": round(max_x, 4),
+        "min_y": round(min_y, 4),
+        "max_y": round(max_y, 4),
+        "min_z": round(min_z, 4),
+        "max_z": round(max_z, 4),
+    }
+    return bmd
+
+
+def parse_bmd0(
+    data: bytes | bytearray | memoryview,
+    chamfer: bool = True,
+    skip_tex_names: set[str] | None = None,
+) -> dict[str, Any]:
     """Parse an NDS BMD0 binary buffer into MDL0 models, material batches, and bounds."""
     buf = memoryview(data)
     if len(buf) < 20 or bytes(buf[:4]) != b"BMD0":
@@ -965,7 +1573,7 @@ def parse_bmd0(data: bytes | bytearray | memoryview) -> dict[str, Any]:
             "max_z": round(max_z, 4),
         }
 
-    return {
+    result = {
         "version": version,
         "file_size": file_size,
         "header_size": header_size,
@@ -981,3 +1589,6 @@ def parse_bmd0(data: bytes | bytearray | memoryview) -> dict[str, Any]:
         "vertex_count": merged_verts,
         "triangle_count": merged_tris,
     }
+    if chamfer:
+        apply_edge_chamfer_to_bmd(result, skip_tex_names=skip_tex_names)
+    return result

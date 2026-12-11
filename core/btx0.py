@@ -2,13 +2,42 @@
 
 from __future__ import annotations
 
+import math
 import struct
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
+try:
+    import numpy as np
+    _HAS_NUMPY = True
+except ImportError:  # pragma: no cover - pure-Python fallback
+    np = None  # type: ignore[assignment]
+    _HAS_NUMPY = False
+
 from .png_codec import decode_png, encode_rgba_png
 from .sprites import rgba_to_rgb555, rgb555_to_rgba
+
+_TINY_DARK_PNG: bytes | None = None
+
+_NON_EMISSIVE_NAME_TOKENS: tuple[str, ...] = (
+    "kage", "shadow", "mizu", "water", "umi", "ike", "shore", "zanami", "river",
+    "yane", "roof", "gake", "suna", "jimen", "grass", "kusa", "ki0", "hana",
+    "ue_grass", "michi", "road", "kaidan", "dansa", "plant", "thicket", "fhyuka",
+    "fhkabe", "kabe", "carpet", "table", "shelf", "stair", "dust", "sink", "ref",
+    "chushion", "kazami", "sandbag", "cone", "rock", "searock", "hata", "flag",
+    "minato", "tc", "bp", "court", "park", "bay", "line", "gate", "door", "sign",
+    "poster", "ship", "kumo",
+)
+_WINDOW_LAMP_NAME_TOKENS: tuple[str, ...] = (
+    "mado", "win", "hikari", "lamp", "slamp", "light", "spotlight", "neon",
+    "fire", "deniwa", "denki",
+)
+_NON_FOLIAGE_NAME_TOKENS: tuple[str, ...] = (
+    "kage", "shadow", "mado", "win", "mizu", "water", "gake", "michi", "mic",
+    "road", "kabe", "yane", "hata", "flag", "sign", "poster", "ship", "ramp",
+    "slamp", "lamp", "light", "hikari", "deniwa", "biri", "fuku", "banner",
+)
 
 TEX_FORMAT_NAMES: dict[int, str] = {
     1: "A3I5",
@@ -418,6 +447,7 @@ class BTX0File:
         self.pal_data_size = pal_data_size
         self.textures = textures
         self.palettes = palettes
+        self._semantics_cache: dict[tuple[int, int | None], dict[str, Any]] = {}
 
     @classmethod
     def from_bytes(cls, data: bytes | bytearray | memoryview) -> BTX0File:
@@ -760,6 +790,544 @@ class BTX0File:
             h *= scale
         return encode_rgba_png(w, h, pixels)
 
+    @staticmethod
+    def _tiny_dark_png() -> bytes:
+        global _TINY_DARK_PNG
+        if _TINY_DARK_PNG is None:
+            _TINY_DARK_PNG = encode_rgba_png(1, 1, b"\x00\x00\x00\xff")
+        return _TINY_DARK_PNG
+
+    @staticmethod
+    def _wrap_coord(idx: int, limit: int, repeat: bool, flip: bool) -> int:
+        if 0 <= idx < limit:
+            return idx
+        if not repeat:
+            return 0 if idx < 0 else limit - 1
+        if not flip:
+            return idx % limit
+        period = limit * 2
+        m = idx % period
+        return m if m < limit else (period - 1 - m)
+
+    @staticmethod
+    def _rgb_to_lab_py(r: int, g: int, b: int) -> tuple[float, float, float]:
+        def lin(c: float) -> float:
+            return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+        rl, gl, bl = lin(r / 255.0), lin(g / 255.0), lin(b / 255.0)
+        x = (0.4124564 * rl + 0.3575761 * gl + 0.1804375 * bl) / 0.95047
+        y = (0.2126729 * rl + 0.7151522 * gl + 0.0721750 * bl) / 1.00000
+        z = (0.0193339 * rl + 0.1191920 * gl + 0.9503041 * bl) / 1.08883
+        eps = 0.008856451679
+        kappa = 7.787037037
+        c16 = 16.0 / 116.0
+
+        def f(t: float) -> float:
+            return t ** (1.0 / 3.0) if t > eps else kappa * t + c16
+
+        fx, fy, fz = f(x), f(y), f(z)
+        return (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
+
+    @staticmethod
+    def _rgb_to_hsv_py(r: int, g: int, b: int) -> tuple[float, float, float]:
+        rf, gf, bf = r / 255.0, g / 255.0, b / 255.0
+        mx = max(rf, gf, bf)
+        mn = min(rf, gf, bf)
+        d = mx - mn
+        sat = d / mx if mx > 1e-5 else 0.0
+        if d <= 1e-5:
+            h = 0.0
+        elif mx == rf:
+            h = 60.0 * (((gf - bf) / d) % 6.0)
+        elif mx == gf:
+            h = 60.0 * ((bf - rf) / d + 2.0)
+        else:
+            h = 60.0 * ((rf - gf) / d + 4.0)
+        return h, sat, mx
+
+    def _decode_rgba_array(
+        self,
+        tex_index: int,
+        pal_index: int | None = None,
+    ) -> tuple[BTX0Texture, Any]:
+        tex = self._validate_tex_index(tex_index)
+        pixels = self.decode_texture_rgba(tex_index, pal_index=pal_index)
+        if _HAS_NUMPY:
+            arr = np.asarray(pixels, dtype=np.uint8).reshape((tex.height, tex.width, 4))
+            return tex, arr
+        return tex, pixels
+
+    def _compute_semantics_and_emissive(
+        self,
+        tex_index: int,
+        pal_index: int | None = None,
+    ) -> tuple[dict[str, Any], bytes | None]:
+        tex = self._validate_tex_index(tex_index)
+        resolved_pal = tex.auto_pal_index if (pal_index is None and tex.fmt != 7) else pal_index
+        cache_key = (tex_index, resolved_pal)
+
+        nl = tex.name.lower()
+        is_excluded_fol = any(tok in nl for tok in _NON_FOLIAGE_NAME_TOKENS)
+        is_excluded_em = any(tok in nl for tok in _NON_EMISSIVE_NAME_TOKENS)
+        is_explicit_light = any(tok in nl for tok in _WINDOW_LAMP_NAME_TOKENS)
+        is_window = ("mado" in nl) or ("win" in nl)
+
+        if _HAS_NUMPY:
+            _, rgba = self._decode_rgba_array(tex_index, pal_index=resolved_pal)
+            h_px, w_px, _ = rgba.shape
+            total = h_px * w_px
+            rgb = rgba[..., :3]
+            alp = rgba[..., 3]
+            rf = rgb[..., 0].astype(np.float32) / 255.0
+            gf = rgb[..., 1].astype(np.float32) / 255.0
+            bf = rgb[..., 2].astype(np.float32) / 255.0
+            mx = np.maximum(np.maximum(rf, gf), bf)
+            mn = np.minimum(np.minimum(rf, gf), bf)
+            d = mx - mn
+            sat = np.where(mx > 1e-5, d / np.maximum(mx, 1e-5), 0.0)
+            hue = np.zeros_like(mx)
+            nz = d > 1e-5
+            r_dom = nz & (mx == rf)
+            g_dom = nz & (mx == gf) & (~r_dom)
+            b_dom = nz & (~r_dom) & (~g_dom)
+            hue[r_dom] = 60.0 * (((gf[r_dom] - bf[r_dom]) / d[r_dom]) % 6.0)
+            hue[g_dom] = 60.0 * (((bf[g_dom] - rf[g_dom]) / d[g_dom]) + 2.0)
+            hue[b_dom] = 60.0 * (((rf[b_dom] - gf[b_dom]) / d[b_dom]) + 4.0)
+            lum = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf
+
+            zero_frac = float(np.count_nonzero(alp == 0)) / max(1, total)
+            has_cutout = zero_frac >= 0.08
+            opq = alp >= 128
+            n_opq = int(np.count_nonzero(opq))
+
+            is_foliage_color = False
+            is_vegetation_hue = False
+            if n_opq > 0 and not is_excluded_fol:
+                green_mask = opq & (sat >= 0.24) & (mx >= 0.18) & (hue >= 52.0) & (hue <= 172.0)
+                autumn_mask = opq & (sat >= 0.38) & (mx >= 0.45) & ((hue <= 58.0) | (hue >= 325.0))
+                blossom_pink_mask = opq & (sat >= 0.22) & (mx >= 0.55) & (hue >= 285.0) & (hue <= 355.0)
+                petal_mask = opq & (mx >= 0.70) & ((sat <= 0.22) | (hue >= 285.0) | (hue <= 58.0))
+
+                green_frac = float(np.count_nonzero(green_mask)) / n_opq
+                autumn_frac = float(np.count_nonzero(autumn_mask)) / n_opq
+                pink_frac = float(np.count_nonzero(blossom_pink_mask)) / n_opq
+                petal_frac = float(np.count_nonzero(petal_mask)) / n_opq
+
+                if green_frac >= 0.55:
+                    is_vegetation_hue = True
+                if has_cutout:
+                    if green_frac >= 0.45:
+                        is_foliage_color = True
+                    elif zero_frac >= 0.20 and (autumn_frac >= 0.45 or pink_frac >= 0.45):
+                        is_foliage_color = True
+                    elif zero_frac >= 0.25 and green_frac >= 0.18 and (green_frac + petal_frac) >= 0.55:
+                        is_foliage_color = True
+
+            has_emissive = False
+            em_rgba = np.zeros_like(rgba)
+            if (not is_excluded_em) or is_explicit_light:
+                non_zero_a = alp > 0
+                warm_glow = non_zero_a & (lum >= 0.72) & (sat >= 0.35) & (hue >= 18.0) & (hue <= 65.0)
+                cyan_glow = non_zero_a & (mx >= 0.62) & (sat >= 0.45) & (hue >= 175.0) & (hue <= 220.0)
+                if is_explicit_light:
+                    if is_window:
+                        win_mask = non_zero_a & (lum >= 0.62)
+                        if np.any(win_mask):
+                            has_emissive = True
+                            scale_l = np.clip((lum - 0.35) / 0.65, 0.25, 1.0)
+                            em_rgba[win_mask, 0] = np.clip(np.rint(255.0 * scale_l[win_mask]), 0, 255).astype(np.uint8)
+                            em_rgba[win_mask, 1] = np.clip(np.rint(204.0 * scale_l[win_mask]), 0, 255).astype(np.uint8)
+                            em_rgba[win_mask, 2] = np.clip(np.rint(110.0 * scale_l[win_mask]), 0, 255).astype(np.uint8)
+                            em_rgba[win_mask, 3] = 255
+                    else:
+                        lit_mask = warm_glow | cyan_glow | (
+                            non_zero_a & (lum >= 0.62) & ((alp < 255) | (sat >= 0.30) | ("light" in nl) | ("lamp" in nl))
+                        )
+                        if np.any(lit_mask):
+                            has_emissive = True
+                            a_scale = np.where(alp < 255, np.maximum(alp.astype(np.float32) / 255.0, 0.35), 1.0)
+                            em_rgba[lit_mask, 0] = np.clip(np.rint(rgb[lit_mask, 0] * a_scale[lit_mask]), 0, 255).astype(np.uint8)
+                            em_rgba[lit_mask, 1] = np.clip(np.rint(rgb[lit_mask, 1] * a_scale[lit_mask]), 0, 255).astype(np.uint8)
+                            em_rgba[lit_mask, 2] = np.clip(np.rint(rgb[lit_mask, 2] * a_scale[lit_mask]), 0, 255).astype(np.uint8)
+                            em_rgba[lit_mask, 3] = 255
+                else:
+                    n_nz = max(1, int(np.count_nonzero(non_zero_a)))
+                    n_warm = int(np.count_nonzero(warm_glow))
+                    n_cyan = int(np.count_nonzero(cyan_glow))
+                    lum_nz = lum[non_zero_a]
+                    min_lum = float(np.min(lum_nz)) if len(lum_nz) else 1.0
+                    if n_warm >= 4 and (n_warm / n_nz) <= 0.40 and min_lum < 0.42:
+                        has_emissive = True
+                        em_rgba[warm_glow, :3] = rgb[warm_glow]
+                        em_rgba[warm_glow, 3] = 255
+                    elif (
+                        n_cyan >= 8
+                        and (n_cyan / n_nz) <= 0.45
+                        and min_lum < 0.45
+                        and any(tok in nl for tok in ("yuka", "cave", "d6", "ele", "pc", "tv"))
+                    ):
+                        has_emissive = True
+                        em_rgba[cyan_glow, :3] = rgb[cyan_glow]
+                        em_rgba[cyan_glow, 3] = 255
+
+            em_raw = em_rgba.tobytes() if has_emissive else None
+        else:  # pragma: no cover - pure-Python fallback
+            pixels = self.decode_texture_rgba(tex_index, pal_index=resolved_pal)
+            total = len(pixels)
+            zero_cnt = sum(1 for _r, _g, _b, a in pixels if a == 0)
+            zero_frac = zero_cnt / max(1, total)
+            has_cutout = zero_frac >= 0.08
+            opq_pxs = [(r, g, b, a) for r, g, b, a in pixels if a >= 128]
+            n_opq = len(opq_pxs)
+
+            is_foliage_color = False
+            is_vegetation_hue = False
+            if n_opq > 0 and not is_excluded_fol:
+                g_cnt = au_cnt = pk_cnt = pt_cnt = 0
+                for r, g, b, _a in opq_pxs:
+                    h_v, s_v, v_v = self._rgb_to_hsv_py(r, g, b)
+                    if s_v >= 0.24 and v_v >= 0.18 and 52.0 <= h_v <= 172.0:
+                        g_cnt += 1
+                    if s_v >= 0.38 and v_v >= 0.45 and (h_v <= 58.0 or h_v >= 325.0):
+                        au_cnt += 1
+                    if s_v >= 0.22 and v_v >= 0.55 and 285.0 <= h_v <= 355.0:
+                        pk_cnt += 1
+                    if v_v >= 0.70 and (s_v <= 0.22 or h_v >= 285.0 or h_v <= 58.0):
+                        pt_cnt += 1
+                gf, af, pf, ptf = g_cnt / n_opq, au_cnt / n_opq, pk_cnt / n_opq, pt_cnt / n_opq
+                if gf >= 0.55:
+                    is_vegetation_hue = True
+                if has_cutout:
+                    if gf >= 0.45 or (zero_frac >= 0.20 and (af >= 0.45 or pf >= 0.45)) or (
+                        zero_frac >= 0.25 and gf >= 0.18 and (gf + ptf) >= 0.55
+                    ):
+                        is_foliage_color = True
+
+            has_emissive = False
+            em_buf = bytearray(total * 4)
+            if (not is_excluded_em) or is_explicit_light:
+                nz_cnt = warm_cnt = cyan_cnt = 0
+                min_lum = 1.0
+                for i, (r, g, b, a) in enumerate(pixels):
+                    if a <= 0:
+                        continue
+                    nz_cnt += 1
+                    h_v, s_v, v_v = self._rgb_to_hsv_py(r, g, b)
+                    lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+                    if lum < min_lum:
+                        min_lum = lum
+                    is_w = lum >= 0.72 and s_v >= 0.35 and 18.0 <= h_v <= 65.0
+                    is_c = v_v >= 0.62 and s_v >= 0.45 and 175.0 <= h_v <= 220.0
+                    if is_w:
+                        warm_cnt += 1
+                    if is_c:
+                        cyan_cnt += 1
+                    if is_explicit_light:
+                        if is_window and lum >= 0.62:
+                            has_emissive = True
+                            sc = max(0.25, min(1.0, (lum - 0.35) / 0.65))
+                            em_buf[i * 4 : i * 4 + 4] = bytes((round(255 * sc), round(204 * sc), round(110 * sc), 255))
+                        elif not is_window and (is_w or is_c or (lum >= 0.62 and (a < 255 or s_v >= 0.30 or "light" in nl or "lamp" in nl))):
+                            has_emissive = True
+                            asc = max(0.35, a / 255.0) if a < 255 else 1.0
+                            em_buf[i * 4 : i * 4 + 4] = bytes((round(r * asc), round(g * asc), round(b * asc), 255))
+                if not is_explicit_light:
+                    n_nz = max(1, nz_cnt)
+                    allow_c = any(tok in nl for tok in ("yuka", "cave", "d6", "ele", "pc", "tv"))
+                    if (warm_cnt >= 4 and warm_cnt / n_nz <= 0.40 and min_lum < 0.42) or (
+                        allow_c and cyan_cnt >= 8 and cyan_cnt / n_nz <= 0.45 and min_lum < 0.45
+                    ):
+                        for i, (r, g, b, a) in enumerate(pixels):
+                            if a <= 0:
+                                continue
+                            h_v, s_v, v_v = self._rgb_to_hsv_py(r, g, b)
+                            lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+                            if (warm_cnt >= 4 and lum >= 0.72 and s_v >= 0.35 and 18.0 <= h_v <= 65.0) or (
+                                allow_c and cyan_cnt >= 8 and v_v >= 0.62 and s_v >= 0.45 and 175.0 <= h_v <= 220.0
+                            ):
+                                has_emissive = True
+                                em_buf[i * 4 : i * 4 + 4] = bytes((r, g, b, 255))
+            em_raw = bytes(em_buf) if has_emissive else None
+
+        meta = {
+            "has_emissive": bool(has_emissive),
+            "is_foliage_color": bool(is_foliage_color),
+            "is_vegetation_hue": bool(is_vegetation_hue),
+            "has_cutout_alpha": bool(has_cutout),
+            "zero_alpha_frac": round(zero_frac, 4),
+        }
+        self._semantics_cache[cache_key] = meta
+        return meta, em_raw
+
+    def analyze_texture_semantics(
+        self,
+        tex_index: int,
+        pal_index: int | None = None,
+    ) -> dict[str, Any]:
+        """Compute deterministic emissive and foliage color classification hints for a texture."""
+        tex = self._validate_tex_index(tex_index)
+        resolved_pal = tex.auto_pal_index if (pal_index is None and tex.fmt != 7) else pal_index
+        cached = self._semantics_cache.get((tex_index, resolved_pal))
+        if cached is not None:
+            return cached
+        meta, _ = self._compute_semantics_and_emissive(tex_index, pal_index=resolved_pal)
+        return meta
+
+    def render_texture_hd_png(
+        self,
+        tex_index: int,
+        pal_index: int | None = None,
+        scale: int = 2,
+    ) -> bytes:
+        """Render an edge-preserving CIELAB bilateral filtered texture PNG (zero UV/alpha bleed)."""
+        if not (1 <= scale <= 4):
+            raise ValueError(f"scale must be between 1 and 4, got {scale}")
+        tex = self._validate_tex_index(tex_index)
+        w, h = tex.width, tex.height
+
+        if _HAS_NUMPY:
+            _, rgba = self._decode_rgba_array(tex_index, pal_index=pal_index)
+            c = rgba[..., :3].astype(np.float32) / 255.0
+            lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+            r, g, b = lin[..., 0], lin[..., 1], lin[..., 2]
+            x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047
+            y = (0.2126729 * r + 0.7151522 * g + 0.0721750 * b) / 1.00000
+            z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883
+            eps, kappa, c16 = 0.008856451679, 7.787037037, 16.0 / 116.0
+            fx = np.where(x > eps, np.cbrt(np.maximum(x, 0.0)), kappa * x + c16)
+            fy = np.where(y > eps, np.cbrt(np.maximum(y, 0.0)), kappa * y + c16)
+            fz = np.where(z > eps, np.cbrt(np.maximum(z, 0.0)), kappa * z + c16)
+            lab = np.stack((116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)), axis=-1)
+
+            mode_y = "reflect" if (tex.repeat_t and tex.flip_t) else ("wrap" if tex.repeat_t else "edge")
+            mode_x = "reflect" if (tex.repeat_s and tex.flip_s) else ("wrap" if tex.repeat_s else "edge")
+
+            def pad2d(arr: np.ndarray) -> np.ndarray:
+                if arr.ndim == 2:
+                    t_pad = np.pad(arr, ((1, 1), (0, 0)), mode=mode_y)
+                    return np.pad(t_pad, ((0, 0), (1, 1)), mode=mode_x)
+                t_pad = np.pad(arr, ((1, 1), (0, 0), (0, 0)), mode=mode_y)
+                return np.pad(t_pad, ((0, 0), (1, 1), (0, 0)), mode=mode_x)
+
+            rgb_f = rgba[..., :3].astype(np.float32)
+            alpha = rgba[..., 3]
+            lab_p = pad2d(lab)
+            rgb_p = pad2d(rgb_f)
+            alp_p = pad2d(alpha)
+
+            de2_thresh = 18.0 * 18.0
+            inv_2sr2 = 1.0 / (2.0 * 10.0 * 10.0)
+            inv_2ss2 = 1.0 / (2.0 * 0.65 * 0.65)
+            opaque_center = alpha > 0
+            cutout_center = alpha == 255
+
+            if scale == 1:
+                acc_rgb = np.zeros((h, w, 3), dtype=np.float32)
+                acc_w = np.zeros((h, w), dtype=np.float32)
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        w_sp = math.exp(-(dx * dx + dy * dy) * inv_2ss2)
+                        n_lab = lab_p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+                        n_rgb = rgb_p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+                        n_alp = alp_p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+                        de2 = np.sum((n_lab - lab) ** 2, axis=-1)
+                        valid = (de2 <= de2_thresh) & (n_alp > 0) & ((~cutout_center) | (n_alp >= 128))
+                        wt = np.where(valid, w_sp * np.exp(-de2 * inv_2sr2), 0.0)
+                        acc_rgb += n_rgb * wt[..., None]
+                        acc_w += wt
+                out_rgb = np.where((acc_w > 1e-6)[..., None], acc_rgb / np.maximum(acc_w, 1e-6)[..., None], rgb_f)
+                out_rgb = np.where(opaque_center[..., None], out_rgb, 0.0)
+                out_rgba = np.empty((h, w, 4), dtype=np.uint8)
+                out_rgba[..., :3] = np.clip(np.rint(out_rgb), 0, 255).astype(np.uint8)
+                out_rgba[..., 3] = alpha
+                return encode_rgba_png(w, h, out_rgba.tobytes())
+
+            out_rgba = np.zeros((h * scale, w * scale, 4), dtype=np.uint8)
+            for oy in range(scale):
+                sub_y = (oy + 0.5) / scale - 0.5
+                for ox in range(scale):
+                    sub_x = (ox + 0.5) / scale - 0.5
+                    acc_rgb = np.zeros((h, w, 3), dtype=np.float32)
+                    acc_w = np.zeros((h, w), dtype=np.float32)
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            w_sp = math.exp(-((dx - sub_x) ** 2 + (dy - sub_y) ** 2) * inv_2ss2)
+                            n_lab = lab_p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+                            n_rgb = rgb_p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+                            n_alp = alp_p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+                            de2 = np.sum((n_lab - lab) ** 2, axis=-1)
+                            valid = (de2 <= de2_thresh) & (n_alp > 0) & ((~cutout_center) | (n_alp >= 128))
+                            wt = np.where(valid, w_sp * np.exp(-de2 * inv_2sr2), 0.0)
+                            acc_rgb += n_rgb * wt[..., None]
+                            acc_w += wt
+                    sub_rgb = np.where((acc_w > 1e-6)[..., None], acc_rgb / np.maximum(acc_w, 1e-6)[..., None], rgb_f)
+                    sub_rgb = np.where(opaque_center[..., None], sub_rgb, 0.0)
+                    out_rgba[oy::scale, ox::scale, :3] = np.clip(np.rint(sub_rgb), 0, 255).astype(np.uint8)
+                    out_rgba[oy::scale, ox::scale, 3] = alpha
+            return encode_rgba_png(w * scale, h * scale, out_rgba.tobytes())
+
+        # Pure-Python fallback
+        pixels = self.decode_texture_rgba(tex_index, pal_index=pal_index)
+        labs = [self._rgb_to_lab_py(r, g, b) for r, g, b, _a in pixels]
+        de2_thresh = 324.0
+        inv_2sr2 = 1.0 / 200.0
+        inv_2ss2 = 1.0 / (2.0 * 0.65 * 0.65)
+        dst_w, dst_h = w * scale, h * scale
+        out = bytearray(dst_w * dst_h * 4)
+        for y in range(h):
+            for x in range(w):
+                ci = y * w + x
+                r0, g0, b0, a0 = pixels[ci]
+                if a0 == 0:
+                    continue
+                l0, la0, lb0 = labs[ci]
+                for oy in range(scale):
+                    sub_y = 0.0 if scale == 1 else (oy + 0.5) / scale - 0.5
+                    for ox in range(scale):
+                        sub_x = 0.0 if scale == 1 else (ox + 0.5) / scale - 0.5
+                        ar = ag = ab = aw = 0.0
+                        for dy in (-1, 0, 1):
+                            ny_i = self._wrap_coord(y + dy, h, tex.repeat_t, tex.flip_t)
+                            for dx in (-1, 0, 1):
+                                nx_i = self._wrap_coord(x + dx, w, tex.repeat_s, tex.flip_s)
+                                ni = ny_i * w + nx_i
+                                nr, ng, nb, na = pixels[ni]
+                                if na == 0 or (a0 == 255 and na < 128):
+                                    continue
+                                nl_v, nla, nlb = labs[ni]
+                                de2 = (nl_v - l0) ** 2 + (nla - la0) ** 2 + (nlb - lb0) ** 2
+                                if de2 > de2_thresh:
+                                    continue
+                                wt = math.exp(-((dx - sub_x) ** 2 + (dy - sub_y) ** 2) * inv_2ss2 - de2 * inv_2sr2)
+                                ar += nr * wt
+                                ag += ng * wt
+                                ab += nb * wt
+                                aw += wt
+                        if aw > 1e-6:
+                            rr, gg, bb = round(ar / aw), round(ag / aw), round(ab / aw)
+                        else:
+                            rr, gg, bb = r0, g0, b0
+                        di = ((y * scale + oy) * dst_w + (x * scale + ox)) * 4
+                        out[di : di + 4] = bytes((max(0, min(255, rr)), max(0, min(255, gg)), max(0, min(255, bb)), a0))
+        return encode_rgba_png(dst_w, dst_h, bytes(out))
+
+    def render_texture_normal_png(
+        self,
+        tex_index: int,
+        pal_index: int | None = None,
+        scale: int = 1,
+        strength: float = 0.30,
+    ) -> bytes:
+        """Derive a soft tangent-space normal map via 3x3 Scharr gradient on perceptual luminance."""
+        if not (1 <= scale <= 4):
+            raise ValueError(f"scale must be between 1 and 4, got {scale}")
+        tex = self._validate_tex_index(tex_index)
+        w, h = tex.width, tex.height
+
+        if _HAS_NUMPY:
+            _, rgba = self._decode_rgba_array(tex_index, pal_index=pal_index)
+            luma = (0.2126 * rgba[..., 0] + 0.7152 * rgba[..., 1] + 0.0722 * rgba[..., 2]).astype(np.float32) / 255.0
+            alp = rgba[..., 3]
+            mode_y = "reflect" if (tex.repeat_t and tex.flip_t) else ("wrap" if tex.repeat_t else "edge")
+            mode_x = "reflect" if (tex.repeat_s and tex.flip_s) else ("wrap" if tex.repeat_s else "edge")
+            luma_p = np.pad(np.pad(luma, ((1, 1), (0, 0)), mode=mode_y), ((0, 0), (1, 1)), mode=mode_x)
+            alp_p = np.pad(np.pad(alp, ((1, 1), (0, 0)), mode=mode_y), ((0, 0), (1, 1)), mode=mode_x)
+
+            def nbr(dy: int, dx: int) -> np.ndarray:
+                nl = luma_p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+                na = alp_p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+                return np.where(na > 0, nl, luma)
+
+            tl, tc, tr = nbr(-1, -1), nbr(-1, 0), nbr(-1, 1)
+            ml, mr = nbr(0, -1), nbr(0, 1)
+            bl, bc, br = nbr(1, -1), nbr(1, 0), nbr(1, 1)
+
+            gx = (3.0 * (tr - tl) + 10.0 * (mr - ml) + 3.0 * (br - bl)) / 16.0
+            gy = (3.0 * (bl - tl) + 10.0 * (bc - tc) + 3.0 * (br - tr)) / 16.0
+
+            nx = -gx * strength
+            ny = -gy * strength
+            nz = np.ones_like(nx)
+            inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+            nx *= inv_len
+            ny *= inv_len
+            nz *= inv_len
+
+            out = np.empty((h, w, 4), dtype=np.uint8)
+            out[..., 0] = np.clip(np.rint((nx * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+            out[..., 1] = np.clip(np.rint((ny * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+            out[..., 2] = np.clip(np.rint((nz * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+            out[..., 3] = 255
+            if scale > 1:
+                out = np.repeat(np.repeat(out, scale, axis=0), scale, axis=1)
+            return encode_rgba_png(w * scale, h * scale, out.tobytes())
+
+        # Pure-Python fallback
+        pixels = self.decode_texture_rgba(tex_index, pal_index=pal_index)
+        lumas = [(0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0 for r, g, b, _a in pixels]
+        norm_px: list[tuple[int, int, int, int]] = [(128, 128, 255, 255)] * (w * h)
+        for y in range(h):
+            for x in range(w):
+                cl = lumas[y * w + x]
+                def nval(dy: int, dx: int) -> float:
+                    ny_i = self._wrap_coord(y + dy, h, tex.repeat_t, tex.flip_t)
+                    nx_i = self._wrap_coord(x + dx, w, tex.repeat_s, tex.flip_s)
+                    idx_n = ny_i * w + nx_i
+                    return lumas[idx_n] if pixels[idx_n][3] > 0 else cl
+
+                tl, tc, tr = nval(-1, -1), nval(-1, 0), nval(-1, 1)
+                ml, mr = nval(0, -1), nval(0, 1)
+                bl, bc, br = nval(1, -1), nval(1, 0), nval(1, 1)
+                gx = (3.0 * (tr - tl) + 10.0 * (mr - ml) + 3.0 * (br - bl)) / 16.0
+                gy = (3.0 * (bl - tl) + 10.0 * (bc - tc) + 3.0 * (br - tr)) / 16.0
+                vx, vy, vz = -gx * strength, -gy * strength, 1.0
+                inv = 1.0 / math.sqrt(vx * vx + vy * vy + vz * vz)
+                norm_px[y * w + x] = (
+                    max(0, min(255, round((vx * inv * 0.5 + 0.5) * 255.0))),
+                    max(0, min(255, round((vy * inv * 0.5 + 0.5) * 255.0))),
+                    max(0, min(255, round((vz * inv * 0.5 + 0.5) * 255.0))),
+                    255,
+                )
+        if scale > 1:
+            norm_px = _resize_rgba_nearest(norm_px, w, h, w * scale, h * scale)
+        return encode_rgba_png(w * scale, h * scale, norm_px)
+
+    def render_texture_emissive_with_flag(
+        self,
+        tex_index: int,
+        pal_index: int | None = None,
+        scale: int = 1,
+    ) -> tuple[bytes, bool]:
+        """Render a night emissive mask PNG plus `has_emissive` flag (1x1 black PNG if False)."""
+        if not (1 <= scale <= 4):
+            raise ValueError(f"scale must be between 1 and 4, got {scale}")
+        tex = self._validate_tex_index(tex_index)
+        meta, em_raw = self._compute_semantics_and_emissive(tex_index, pal_index=pal_index)
+        if not meta["has_emissive"] or em_raw is None:
+            return self._tiny_dark_png(), False
+        w, h = tex.width, tex.height
+        if scale > 1:
+            if _HAS_NUMPY:
+                arr = np.frombuffer(em_raw, dtype=np.uint8).reshape((h, w, 4))
+                arr = np.repeat(np.repeat(arr, scale, axis=0), scale, axis=1)
+                return encode_rgba_png(w * scale, h * scale, arr.tobytes()), True
+            pxs = [(em_raw[i], em_raw[i + 1], em_raw[i + 2], em_raw[i + 3]) for i in range(0, len(em_raw), 4)]
+            pxs = _resize_rgba_nearest(pxs, w, h, w * scale, h * scale)
+            return encode_rgba_png(w * scale, h * scale, pxs), True
+        return encode_rgba_png(w, h, em_raw), True
+
+    def render_texture_emissive_png(
+        self,
+        tex_index: int,
+        pal_index: int | None = None,
+        scale: int = 1,
+    ) -> bytes:
+        """Render night emissive mask PNG (returns tiny 1x1 dark PNG when non-emissive)."""
+        png_bytes, _has_em = self.render_texture_emissive_with_flag(
+            tex_index, pal_index=pal_index, scale=scale
+        )
+        return png_bytes
+
     def _write_palette_slot(
         self,
         pal: BTX0Palette,
@@ -883,6 +1451,7 @@ class BTX0File:
             raise ValueError(f"Unsupported editable texture format {tex.fmt}")
 
         self.raw[data_start : data_start + tex.byte_size] = packed
+        self._semantics_cache.clear()
 
         return {
             "tex_index": tex.index,

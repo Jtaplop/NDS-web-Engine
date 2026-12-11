@@ -16,16 +16,10 @@ import { CHUNK_SIZE, HALF_CHUNK, TILE_SIZE, GRID_SIZE } from '../streamer.js';
 import { LightingRig } from './LightingRig.js';
 import { PostFXPipeline } from './PostFXPipeline.js';
 import { CameraRig } from './CameraRig.js';
+import { MaterialFactory } from './MaterialFactory.js';
+import { GrassInstancer } from './GrassInstancer.js';
 
-const WATER_REGEX = /(water|mizu|umi|river|sea|lake|pond|nami|kawa|ike|suimen|pool|wave|wtr)/i;
-const KAGE_REGEX = /(kage|shadow)/i;
-
-const SEASON_TINTS = {
-  spring: [1.01, 1.02, 1.00],
-  summer: [1.04, 1.02, 0.96],
-  autumn: [1.08, 0.95, 0.84],
-  winter: [0.92, 0.98, 1.08],
-};
+const CAVE_NAME_REGEX = /(cave|cueva|cavern|tunnel|electrorroca|chargestone|wellspring|mistralton|twist|relic|abyssal|clay|seaside|reversal|victory|mine|ruin)/i;
 
 function srgbToLinear(c) {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
@@ -374,16 +368,6 @@ function createContactShadowTexture() {
   return tex;
 }
 
-function createNeutralPlaceholderCanvas() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 2;
-  canvas.height = 2;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#dde2ea';
-  ctx.fillRect(0, 0, 2, 2);
-  return canvas;
-}
-
 function createFallbackSpriteTexture(capColor, jacketColor) {
   const fw = 16;
   const fh = 24;
@@ -444,6 +428,8 @@ export class RenderEngine {
     this.cameraRig = null;
     this.lightingRig = null;
     this.postFX = null;
+    this.materialFactory = null;
+    this.grassInstancer = null;
     this.maxAniso = 1;
 
     // Scene Graph Groups
@@ -453,9 +439,8 @@ export class RenderEngine {
     this.overlayGroup = new THREE.Group();
 
     // Caches & Resource Tracking
-    this._textureCache = new Map();       // texCacheKey -> { texture, refCount, ready, isWater }
-    this._chunkRecords = new Map();       // chunk.key -> { chunkId, group, buildingGroup, buildingSlots, disposables, texKeys, overlayMesh, tplKeys }
-    this._buildingTemplates = new Map();  // tplKey -> { failed, refCount, entries: [{ geometry, material, texKey, isWater }] }
+    this._chunkRecords = new Map();       // chunk.key -> { chunkId, group, buildingGroup, buildingSlots, entries, overlayMesh }
+    this._buildingTemplates = new Map();  // tplKey -> { failed, refCount, entries }
 
     // Character Rig Caches & Live Instances (modular hook for Sprint 3 upgrades)
     this._charGeoCache = new Map();       // 'player' | archIdx -> { torso, head, arm, leg }
@@ -474,12 +459,9 @@ export class RenderEngine {
     this._npcSpriteMat = null;
     this._spriteGeo = null;
 
-    // Building & Texture loading placeholder resources
+    // Building loading placeholder resources
     this._placeholderGeo = null;
     this._placeholderMat = null;
-    this._placeholderTex = null;
-    this._alphaProbeCanvas = null;
-    this._alphaProbeCtx = null;
 
     // Clocks & Stats
     this._elapsed = 0;
@@ -528,6 +510,9 @@ export class RenderEngine {
     this.cameraRig = new CameraRig(cssW / cssH);
     this.lightingRig = new LightingRig(this.scene);
     this.postFX = new PostFXPipeline(this.renderer, this.scene, this.cameraRig.camera);
+    this.materialFactory = new MaterialFactory(this.maxAniso, this.settings);
+    this.grassInstancer = new GrassInstancer(this.materialFactory.sharedUniforms);
+    this.scene.add(this.grassInstancer.group);
 
     this._initSharedAssets();
     this.resize();
@@ -536,10 +521,6 @@ export class RenderEngine {
   }
 
   _initSharedAssets() {
-    this._placeholderTex = new THREE.CanvasTexture(createNeutralPlaceholderCanvas());
-    this._placeholderTex.colorSpace = THREE.SRGBColorSpace;
-    this._placeholderTex.needsUpdate = true;
-
     this._charMaterial = new THREE.MeshStandardMaterial({
       roughness: 0.78,
       metalness: 0.0,
@@ -606,12 +587,7 @@ export class RenderEngine {
       this.settings.pixelFilter = 'sharp';
     }
 
-    if (opts.pixelFilter !== undefined || opts.visualStyle !== undefined) {
-      this._refreshAllTextureFilters();
-    }
-    if (opts.season !== undefined) {
-      this._refreshSeasonMaterials();
-    }
+    this.materialFactory?.setSettings(this.settings);
     this.buildingsGroup.visible = Boolean(this.settings.showBuildings);
     this.overlayGroup.visible = Boolean(this.settings.showCollisionOverlay);
     return this.getHDSettings();
@@ -648,161 +624,6 @@ export class RenderEngine {
         this.settings.cameraZoom = Math.max(0.45, Math.min(2.6, this.settings.cameraZoom * factor));
       }
     );
-  }
-
-  // -------------------------------------------------------------------------
-  // Texture Cache (Ref-Counted, SRGBColorSpace, flipY = false, Aniso <= 4)
-  // -------------------------------------------------------------------------
-
-  _wantNearestFilter() {
-    return this.settings.pixelFilter === 'nearest' || this.settings.visualStyle === 'classic';
-  }
-
-  _applyTextureFilter(texture) {
-    const mode = this.settings.visualStyle === 'classic' ? 'nearest' : this.settings.pixelFilter;
-    if (mode === 'linear') {
-      texture.magFilter = THREE.LinearFilter;
-      texture.minFilter = THREE.LinearMipmapLinearFilter;
-    } else if (mode === 'nearest') {
-      texture.magFilter = THREE.NearestFilter;
-      texture.minFilter = THREE.NearestFilter;
-    } else {
-      // 'sharp': crisp pixel art magnification + mipmapped anisotropic distance filtering
-      texture.magFilter = THREE.NearestFilter;
-      texture.minFilter = THREE.LinearMipmapLinearFilter;
-    }
-    texture.needsUpdate = true;
-  }
-
-  _classifyImageAlpha(img) {
-    const w = img.naturalWidth || img.width || 0;
-    const h = img.naturalHeight || img.height || 0;
-    if (!w || !h || w > 512 || h > 512) return 'cutout';
-
-    if (!this._alphaProbeCanvas) {
-      this._alphaProbeCanvas = document.createElement('canvas');
-      this._alphaProbeCtx = this._alphaProbeCanvas.getContext('2d', { willReadFrequently: true });
-    }
-    if (this._alphaProbeCanvas.width < w) this._alphaProbeCanvas.width = w;
-    if (this._alphaProbeCanvas.height < h) this._alphaProbeCanvas.height = h;
-
-    const ctx = this._alphaProbeCtx;
-    ctx.clearRect(0, 0, w, h);
-    ctx.drawImage(img, 0, 0, w, h);
-    const data = ctx.getImageData(0, 0, w, h).data;
-
-    let maxAlpha = 0;
-    let partialCount = 0;
-    const total = w * h;
-    for (let i = 3; i < data.length; i += 4) {
-      const a = data[i];
-      if (a > maxAlpha) maxAlpha = a;
-      if (a >= 8 && a <= 220) partialCount++;
-    }
-
-    if (maxAlpha > 0 && (maxAlpha <= 185 || partialCount / total >= 0.08)) {
-      return 'translucent';
-    }
-    return 'cutout';
-  }
-
-  _applyEntryTextureRecord(entry, record) {
-    entry.material.map = record.texture;
-    if (record.alphaMode === 'translucent') {
-      entry.isTranslucent = true;
-      entry.material.transparent = true;
-      entry.material.depthWrite = false;
-      entry.material.alphaTest = 0.01;
-      entry.material.opacity = entry.isKage ? entry.baseOpacity * 0.45 : entry.baseOpacity;
-      for (const mesh of entry.meshes) {
-        mesh.castShadow = false;
-        mesh.renderOrder = 2;
-        mesh.userData.treatAsOpaque = true;
-      }
-    }
-    entry.material.needsUpdate = true;
-  }
-
-  _refreshAllTextureFilters() {
-    for (const rec of this._textureCache.values()) {
-      if (rec.ready && rec.texture) {
-        this._applyTextureFilter(rec.texture);
-      }
-    }
-  }
-
-  _bindTexture(entry, texMeta, isWater = false) {
-    if (!texMeta || !texMeta.url) return null;
-    const key = `${texMeta.url}|${texMeta.repeat_s ? 1 : 0}${texMeta.repeat_t ? 1 : 0}${texMeta.flip_s ? 1 : 0}${texMeta.flip_t ? 1 : 0}|${isWater ? 1 : 0}`;
-    let record = this._textureCache.get(key);
-
-    if (record) {
-      record.refCount++;
-      if (record.ready && record.texture) {
-        this._applyEntryTextureRecord(entry, record);
-      } else {
-        entry.material.map = this._placeholderTex;
-        record.waitingEntries.add(entry);
-      }
-      return key;
-    }
-
-    record = {
-      key,
-      texture: null,
-      alphaMode: 'cutout',
-      refCount: 1,
-      ready: false,
-      isWater,
-      waitingEntries: new Set([entry]),
-    };
-    this._textureCache.set(key, record);
-    entry.material.map = this._placeholderTex;
-
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      if (!this._textureCache.has(key)) return;
-      const alphaMode = this._classifyImageAlpha(img);
-      const texture = new THREE.Texture(img);
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texture.flipY = false;
-      texture.wrapS = texMeta.repeat_s
-        ? (texMeta.flip_s ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping)
-        : THREE.ClampToEdgeWrapping;
-      texture.wrapT = texMeta.repeat_t
-        ? (texMeta.flip_t ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping)
-        : THREE.ClampToEdgeWrapping;
-      texture.anisotropy = this.maxAniso;
-      texture.generateMipmaps = true;
-      this._applyTextureFilter(texture);
-
-      record.texture = texture;
-      record.alphaMode = alphaMode;
-      record.ready = true;
-      for (const waiting of record.waitingEntries) {
-        this._applyEntryTextureRecord(waiting, record);
-      }
-      record.waitingEntries.clear();
-    };
-    img.src = texMeta.url;
-
-    return key;
-  }
-
-  _releaseTexture(key, entry = null) {
-    if (!key) return;
-    const rec = this._textureCache.get(key);
-    if (!rec) return;
-    if (entry) {
-      rec.waitingEntries.delete(entry);
-    }
-    rec.refCount--;
-    if (rec.refCount <= 0) {
-      if (rec.texture) rec.texture.dispose();
-      rec.waitingEntries.clear();
-      this._textureCache.delete(key);
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -849,7 +670,7 @@ export class RenderEngine {
   }
 
   _buildBatchedMeshEntries(mesh3d, isInterior) {
-    if (!mesh3d || !Array.isArray(mesh3d.batches)) return [];
+    if (!mesh3d || !Array.isArray(mesh3d.batches) || !this.materialFactory) return [];
 
     const texMetaByKey = new Map();
     if (Array.isArray(mesh3d.textures)) {
@@ -858,78 +679,20 @@ export class RenderEngine {
       }
     }
 
-    const sTint = isInterior ? [1, 1, 1] : (SEASON_TINTS[this.settings.season] || SEASON_TINTS.spring);
     const entries = [];
-
     for (const batch of mesh3d.batches) {
       if (!batch.positions || !batch.indices || batch.indices.length === 0) continue;
 
-      const matName = `${batch.material_name || ''} ${batch.tex_name || ''}`;
       const texMeta = batch.tex_key ? texMetaByKey.get(batch.tex_key) : null;
-      const fullMatName = `${matName} ${texMeta?.name || ''}`;
-      const isWater = WATER_REGEX.test(fullMatName);
-      const isKage = KAGE_REGEX.test(fullMatName);
-
-      const rawAlpha = batch.alpha !== undefined ? batch.alpha : 31;
-      const alphaNorm = rawAlpha > 1 ? Math.min(1.0, rawAlpha / 31.0) : rawAlpha;
-      const isTranslucent = alphaNorm > 0.02 && alphaNorm < 0.96;
-      const alpha = alphaNorm <= 0.02 ? 1.0 : alphaNorm;
-
-      const geometry = this._buildGeometryFromBatch(batch);
-
-      const material = new THREE.MeshStandardMaterial({
-        map: null,
-        roughness: isWater ? 0.30 : 0.86,
-        metalness: isWater ? 0.06 : 0.0,
-        vertexColors: true,
-        side: THREE.DoubleSide,
-        transparent: isTranslucent,
-        opacity: alpha,
-        alphaTest: isTranslucent ? 0.01 : 0.5,
-        depthWrite: !isTranslucent,
-      });
-
-      if (!isInterior) {
-        material.color.setRGB(sTint[0], sTint[1], sTint[2], THREE.SRGBColorSpace);
-      }
-
-      const entry = {
-        geometry,
-        material,
-        texKey: null,
-        isWater,
-        isKage,
-        baseOpacity: alpha,
-        isTranslucent,
+      const entry = this.materialFactory.createBatchEntry(batch, texMeta, {
         isInterior,
-        meshes: new Set(),
-        triangleCount: Math.floor(batch.indices.length / 3),
-      };
-      entry.texKey = texMeta ? this._bindTexture(entry, texMeta, isWater) : null;
-
+        season: this.settings.season,
+      });
+      entry.geometry = this._buildGeometryFromBatch(batch);
       entries.push(entry);
     }
 
     return entries;
-  }
-
-  _refreshSeasonMaterials() {
-    const sTint = SEASON_TINTS[this.settings.season] || SEASON_TINTS.spring;
-    for (const rec of this._chunkRecords.values()) {
-      for (const entry of rec.entries) {
-        if (!entry.isInterior) {
-          entry.material.color.setRGB(sTint[0], sTint[1], sTint[2], THREE.SRGBColorSpace);
-        }
-      }
-    }
-    for (const tpl of this._buildingTemplates.values()) {
-      if (tpl.failed) continue;
-      for (const entry of tpl.entries) {
-        if (!entry.isInterior) {
-          entry.material.color.setRGB(sTint[0], sTint[1], sTint[2], THREE.SRGBColorSpace);
-        }
-      }
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -997,6 +760,9 @@ export class RenderEngine {
       triangleCount += entry.triangleCount;
     }
     this.worldGroup.add(terrainGroup);
+
+    // Populate single-draw-call 3D instanced tall grass for this chunk
+    this.grassInstancer?.addChunk(chunk.key, chunk);
 
     const buildingGroup = new THREE.Group();
     this.buildingsGroup.add(buildingGroup);
@@ -1160,12 +926,12 @@ export class RenderEngine {
   }
 
   _disposeChunkRecord(rec) {
+    this.grassInstancer?.removeChunk(rec.key);
     this.worldGroup.remove(rec.terrainGroup);
     for (const entry of rec.entries) {
       entry.meshes.clear();
-      entry.geometry.dispose();
-      entry.material.dispose();
-      this._releaseTexture(entry.texKey, entry);
+      entry.geometry?.dispose();
+      this.materialFactory?.releaseBatchEntry(entry);
     }
 
     this.buildingsGroup.remove(rec.buildingGroup);
@@ -1200,9 +966,8 @@ export class RenderEngine {
   _disposeBuildingTemplate(tpl) {
     for (const entry of tpl.entries) {
       entry.meshes.clear();
-      entry.geometry.dispose();
-      entry.material.dispose();
-      this._releaseTexture(entry.texKey, entry);
+      entry.geometry?.dispose();
+      this.materialFactory?.releaseBatchEntry(entry);
     }
   }
 
@@ -1469,6 +1234,18 @@ export class RenderEngine {
     return false;
   }
 
+  _isCaveActive(activeChunks) {
+    for (const ch of activeChunks) {
+      const loc =
+        ch.cell?.location_name ||
+        ch.data?.headers?.[0]?.location_name ||
+        ch.data?.area_info?.name ||
+        '';
+      if (loc && CAVE_NAME_REGEX.test(loc)) return true;
+    }
+    return false;
+  }
+
   _syncPostFXOptions(inInterior) {
     this.postFX?.setOptions({
       enableBloom: this.settings.enableBloom,
@@ -1496,26 +1273,17 @@ export class RenderEngine {
     this.resize();
     const activeChunks = this.streamer ? this.streamer.getActiveChunks() : [];
     const inInterior = this._isInteriorActive(activeChunks);
+    const isCave = this._isCaveActive(activeChunks);
 
-    // 1. Reconcile streamed world chunks & buildings
+    // 1. Reconcile streamed world chunks, buildings & 3D instanced grass
     this._syncActiveChunks(activeChunks);
     this.buildingsGroup.visible = Boolean(this.settings.showBuildings);
     this.overlayGroup.visible = Boolean(this.settings.showCollisionOverlay);
 
-    // 2. Animate water UVs gently
-    if (this.settings.animatedWater) {
-      for (const rec of this._textureCache.values()) {
-        if (rec.isWater && rec.ready && rec.texture) {
-          rec.texture.offset.x = (this._elapsed * 0.065) % 1.0;
-          rec.texture.offset.y = (this._elapsed * 0.042) % 1.0;
-        }
-      }
-    }
-
-    // 3. Update articulated 3D characters & NPCs
+    // 2. Update articulated 3D characters & NPCs
     const charsRendered = this._updateCharacters(clampedDt, playerState, activeChunks);
 
-    // 4. Update CameraRig with smooth exponential damping & indoor framing
+    // 3. Update CameraRig with smooth exponential damping & indoor framing
     this.cameraRig.update(clampedDt, playerState, {
       cameraMode: this.settings.cameraMode,
       cameraZoom: this.settings.cameraZoom,
@@ -1523,7 +1291,7 @@ export class RenderEngine {
       activeChunks,
     });
 
-    // 5. Update LightingRig (sky, fog, hemisphere bounce, texel-snapped shadow frustum)
+    // 4. Update LightingRig (sky, fog, hemisphere bounce, texel-snapped shadow frustum)
     this.lightingRig.update(clampedDt, {
       timeOfDay: this.settings.timeOfDay,
       season: this.settings.season,
@@ -1536,6 +1304,23 @@ export class RenderEngine {
       focusZ: this.cameraRig.target.z,
       cameraPos: this.cameraRig.camera.position,
     });
+
+    // 5. Update diorama shader uniforms, water ripples, night/cave emissive glow & 3D grass
+    const lightingState = {
+      timeOfDay: this.settings.timeOfDay,
+      inInterior,
+      isCave,
+      sunDir: this.lightingRig._sunDirVec,
+      sunColor: this.lightingRig.sunLight.color,
+      skyColor: inInterior
+        ? this.lightingRig.hemiLight.color
+        : this.lightingRig._skyUniforms.uSkyHorizon.value,
+      starFactor: this.lightingRig._skyUniforms.uStarFactor.value,
+      visualStyle: this.settings.visualStyle,
+      animatedWater: this.settings.animatedWater,
+    };
+    this.materialFactory?.update(clampedDt, lightingState, this.settings.season);
+    this.grassInstancer?.update(this._elapsed, playerState, this.settings.season, lightingState);
 
     // 6. Sync PostFX options & execute HDR Linear Render + N8AO + Bloom + Tilt-Shift + AgX + SMAA
     this._syncPostFXOptions(inInterior);
@@ -1552,10 +1337,7 @@ export class RenderEngine {
       }
     }
 
-    let texturesLoaded = 0;
-    for (const rec of this._textureCache.values()) {
-      if (rec.ready) texturesLoaded++;
-    }
+    const texturesLoaded = this.materialFactory ? this.materialFactory.getLoadedTextureCount() : 0;
 
     this._stats = {
       drawCalls: this.renderer.info.render.calls,
@@ -1596,13 +1378,11 @@ export class RenderEngine {
     }
     this._charGeoCache.clear();
 
-    for (const rec of this._textureCache.values()) {
-      if (rec.texture) rec.texture.dispose();
-      rec.waitingEntries.clear();
-    }
-    this._textureCache.clear();
+    this.grassInstancer?.dispose();
+    this.grassInstancer = null;
+    this.materialFactory?.dispose();
+    this.materialFactory = null;
 
-    this._placeholderTex?.dispose();
     this._charMaterial?.dispose();
     this._contactShadowTex?.dispose();
     this._contactShadowGeo?.dispose();

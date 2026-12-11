@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import webbrowser
 
 from core.buildings import BuildingStore
+from core.cache_manager import DiskCacheManager, compute_rom_id
 from core.encounters import EncountersStore
 from core.events import EventsStore
 from core.maps import MapsStore
@@ -180,6 +181,8 @@ class RunnerBackend:
         self.header_info = read_rom_header_info(self.rom)
         self.profile: RomProfile = detect_rom_profile(self.rom)
 
+        self.rom_id = compute_rom_id(self.rom)
+        self.cache = DiskCacheManager(self.rom_id)
         self.narc_cache: dict[str, NARCArchive] = {}
         self.maps = MapsStore(self.rom, narc_cache=self.narc_cache)
         self.buildings = BuildingStore(self.rom, profile=self.profile, narc_cache=self.narc_cache)
@@ -197,11 +200,7 @@ class RunnerBackend:
         self.sprites = SpritesStore(self.rom, narc_cache=self.narc_cache)
 
         # Serialized response caches (bytes) for near-instant serving
-        self._world_json: bytes | None = None
         self._sample_pokemon_json: bytes | None = None
-        self._matrix_cache: dict[int, bytes] = {}
-        self._chunk_mesh_cache: dict[tuple[int, int | None], bytes] = {}
-        self._building_mesh_cache: dict[tuple[int, bool, int | None], bytes] = {}
         self._png_cache: dict[tuple[Any, ...], bytes] = {}
 
     def get_status(self) -> dict[str, Any]:
@@ -226,19 +225,28 @@ class RunnerBackend:
         }
 
     def get_world_bytes(self) -> bytes:
+        cached = self.cache.get_bytes("world", "world")
+        if cached is not None:
+            return cached
         with self.lock:
-            if self._world_json is None:
+            cached = self.cache.get_bytes("world", "world")
+            if cached is None:
                 data = self.maps.get_world_map()
-                self._world_json = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            return self._world_json
+                cached = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                self.cache.put_bytes("world", "world", cached)
+            return cached
 
     def get_matrix_bytes(self, matrix_id: int) -> bytes:
+        key = f"m_{matrix_id}"
+        cached = self.cache.get_bytes("matrix", key)
+        if cached is not None:
+            return cached
         with self.lock:
-            cached = self._matrix_cache.get(matrix_id)
+            cached = self.cache.get_bytes("matrix", key)
             if cached is None:
                 data = self.maps.get_matrix(matrix_id)
                 cached = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                self._matrix_cache[matrix_id] = cached
+                self.cache.put_bytes("matrix", key, cached)
             return cached
 
     def get_chunk(
@@ -293,29 +301,71 @@ class RunnerBackend:
             return chunk
 
     def get_chunk_mesh3d_bytes(self, chunk_id: int, texture_id: int | None = None) -> bytes:
-        key = (chunk_id, texture_id)
+        key = f"c_{chunk_id}_t{texture_id}"
+        cached = self.cache.get_bytes("mesh_chunk", key)
+        if cached is not None:
+            return cached
         with self.lock:
-            cached = self._chunk_mesh_cache.get(key)
+            cached = self.cache.get_bytes("mesh_chunk", key)
             if cached is None:
                 data = self.maps.get_chunk_mesh3d(chunk_id, texture_id=texture_id)
                 cached = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                self._chunk_mesh_cache[key] = cached
+                self.cache.put_bytes("mesh_chunk", key, cached)
             return cached
+
+    def get_chunk_mesh3d_etag(self, chunk_id: int, texture_id: int | None = None) -> str:
+        return self.cache.make_etag("mesh_chunk", f"c_{chunk_id}_t{texture_id}")
 
     def get_building_mesh3d_bytes(
         self,
         model_id: int,
         is_interior: bool = False,
         pack_id: int | None = None,
+        foliage_hint: bool | None = None,
     ) -> bytes:
-        key = (model_id, bool(is_interior), pack_id)
-        with self.lock:
-            cached = self._building_mesh_cache.get(key)
-            if cached is None:
-                data = self.buildings.get_building_mesh3d(model_id, is_interior=is_interior, pack_id=pack_id)
-                cached = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                self._building_mesh_cache[key] = cached
+        eff_hint = bool(foliage_hint) if foliage_hint is not None else (model_id in self.maps._foliage_candidate_models)
+        key = f"b_{model_id}_i{int(bool(is_interior))}_p{pack_id}_f{int(eff_hint)}"
+        cached = self.cache.get_bytes("mesh_bld", key)
+        if cached is not None:
             return cached
+        with self.lock:
+            cached = self.cache.get_bytes("mesh_bld", key)
+            if cached is None:
+                data = self.buildings.get_building_mesh3d(
+                    model_id,
+                    is_interior=is_interior,
+                    pack_id=pack_id,
+                    foliage_hint=eff_hint,
+                )
+                cached = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                self.cache.put_bytes("mesh_bld", key, cached)
+            return cached
+
+    def get_building_mesh3d_etag(
+        self,
+        model_id: int,
+        is_interior: bool = False,
+        pack_id: int | None = None,
+        foliage_hint: bool | None = None,
+    ) -> str:
+        eff_hint = bool(foliage_hint) if foliage_hint is not None else (model_id in self.maps._foliage_candidate_models)
+        return self.cache.make_etag(
+            "mesh_bld", f"b_{model_id}_i{int(bool(is_interior))}_p{pack_id}_f{int(eff_hint)}"
+        )
+
+    @staticmethod
+    def _resolve_tex_variant(hd: bool, map_type: str, scale: int | None) -> tuple[str, str, int]:
+        mt = (map_type or "").strip().lower()
+        if mt == "normal":
+            return "tex_normal", "normal", max(1, min(4, scale or 1))
+        if mt == "emissive":
+            return "tex_emissive", "emissive", max(1, min(4, scale or 1))
+        if mt not in ("", "albedo", "diffuse"):
+            raise ValueError(f"Unsupported texture map type: {map_type!r}")
+        if hd:
+            eff_scale = 2 if (scale is None or scale <= 1) else max(2, min(4, scale))
+            return "tex_hd", "hd", eff_scale
+        return "tex", "albedo", max(1, min(4, scale or 1))
 
     def get_texture_png(
         self,
@@ -323,15 +373,48 @@ class RunnerBackend:
         tex_index: int,
         pal_index: int | None = None,
         scale: int = 1,
+        hd: bool = False,
+        map_type: str = "",
     ) -> bytes:
-        scale = max(1, min(4, scale))
-        key = ("map_tex", tex_id, tex_index, pal_index, scale)
-        with self.lock:
-            cached = self._png_cache.get(key)
-            if cached is None:
-                cached = self.maps.render_texture_png(tex_id, tex_index, pal_index=pal_index, scale=scale)
-                self._png_cache[key] = cached
+        category, variant, eff_scale = self._resolve_tex_variant(hd, map_type, scale)
+        key = f"map_{tex_id}_{tex_index}_p{pal_index}_s{eff_scale}_{variant}"
+        cached = self.cache.get_bytes(category, key)
+        if cached is not None:
             return cached
+        with self.lock:
+            cached = self.cache.get_bytes(category, key)
+            if cached is None:
+                if variant == "normal":
+                    cached = self.maps.render_texture_normal_png(
+                        tex_id, tex_index, pal_index=pal_index, scale=eff_scale
+                    )
+                elif variant == "emissive":
+                    cached = self.maps.render_texture_emissive_png(
+                        tex_id, tex_index, pal_index=pal_index, scale=eff_scale
+                    )
+                elif variant == "hd":
+                    cached = self.maps.render_texture_hd_png(
+                        tex_id, tex_index, pal_index=pal_index, scale=eff_scale
+                    )
+                else:
+                    cached = self.maps.render_texture_png(
+                        tex_id, tex_index, pal_index=pal_index, scale=eff_scale
+                    )
+                self.cache.put_bytes(category, key, cached)
+            return cached
+
+    def get_texture_etag(
+        self,
+        tex_id: int,
+        tex_index: int,
+        pal_index: int | None = None,
+        scale: int = 1,
+        hd: bool = False,
+        map_type: str = "",
+    ) -> str:
+        category, variant, eff_scale = self._resolve_tex_variant(hd, map_type, scale)
+        key = f"map_{tex_id}_{tex_index}_p{pal_index}_s{eff_scale}_{variant}"
+        return self.cache.make_etag(category, key)
 
     def get_building_texture_png(
         self,
@@ -341,22 +424,70 @@ class RunnerBackend:
         is_interior: bool = False,
         pack_id: int | None = None,
         scale: int = 1,
+        hd: bool = False,
+        map_type: str = "",
     ) -> bytes:
-        scale = max(1, min(4, scale))
-        key = ("bld_tex", model_id, tex_index, pal_index, bool(is_interior), pack_id, scale)
-        with self.lock:
-            cached = self._png_cache.get(key)
-            if cached is None:
-                cached = self.buildings.render_building_texture_png(
-                    model_id,
-                    tex_index,
-                    pal_index=pal_index,
-                    is_interior=is_interior,
-                    pack_id=pack_id,
-                    scale=scale,
-                )
-                self._png_cache[key] = cached
+        category, variant, eff_scale = self._resolve_tex_variant(hd, map_type, scale)
+        key = f"bld_{model_id}_{tex_index}_p{pal_index}_i{int(bool(is_interior))}_pk{pack_id}_s{eff_scale}_{variant}"
+        cached = self.cache.get_bytes(category, key)
+        if cached is not None:
             return cached
+        with self.lock:
+            cached = self.cache.get_bytes(category, key)
+            if cached is None:
+                if variant == "normal":
+                    cached = self.buildings.render_building_texture_normal_png(
+                        model_id,
+                        tex_index,
+                        pal_index=pal_index,
+                        is_interior=is_interior,
+                        pack_id=pack_id,
+                        scale=eff_scale,
+                    )
+                elif variant == "emissive":
+                    cached = self.buildings.render_building_texture_emissive_png(
+                        model_id,
+                        tex_index,
+                        pal_index=pal_index,
+                        is_interior=is_interior,
+                        pack_id=pack_id,
+                        scale=eff_scale,
+                    )
+                elif variant == "hd":
+                    cached = self.buildings.render_building_texture_hd_png(
+                        model_id,
+                        tex_index,
+                        pal_index=pal_index,
+                        is_interior=is_interior,
+                        pack_id=pack_id,
+                        scale=eff_scale,
+                    )
+                else:
+                    cached = self.buildings.render_building_texture_png(
+                        model_id,
+                        tex_index,
+                        pal_index=pal_index,
+                        is_interior=is_interior,
+                        pack_id=pack_id,
+                        scale=eff_scale,
+                    )
+                self.cache.put_bytes(category, key, cached)
+            return cached
+
+    def get_building_texture_etag(
+        self,
+        model_id: int,
+        tex_index: int,
+        pal_index: int | None = None,
+        is_interior: bool = False,
+        pack_id: int | None = None,
+        scale: int = 1,
+        hd: bool = False,
+        map_type: str = "",
+    ) -> str:
+        category, variant, eff_scale = self._resolve_tex_variant(hd, map_type, scale)
+        key = f"bld_{model_id}_{tex_index}_p{pal_index}_i{int(bool(is_interior))}_pk{pack_id}_s{eff_scale}_{variant}"
+        return self.cache.make_etag(category, key)
 
     def get_events(self, header_id: int) -> dict[str, Any]:
         with self.lock:
@@ -422,11 +553,23 @@ def _make_handler(backend: RunnerBackend):
             content_type: str,
             status: int = HTTPStatus.OK,
             cache_control: str = "no-cache",
+            etag: str | None = None,
         ) -> None:
+            if etag is not None:
+                inm = self.headers.get("If-None-Match")
+                if inm and inm.strip() == etag:
+                    self.send_response(HTTPStatus.NOT_MODIFIED)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", cache_control)
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    return
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache_control)
+            if etag is not None:
+                self.send_header("ETag", etag)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             try:
@@ -523,10 +666,12 @@ def _make_handler(backend: RunnerBackend):
                     chunk_id = int(m.group(1))
                     tex_id = _parse_int_param(qs, "texture_id")
                     body = backend.get_chunk_mesh3d_bytes(chunk_id, texture_id=tex_id)
+                    etag = backend.get_chunk_mesh3d_etag(chunk_id, texture_id=tex_id)
                     self._send_bytes(
                         body,
                         "application/json; charset=utf-8",
-                        cache_control="private, max-age=300",
+                        cache_control="public, max-age=31536000, immutable",
+                        etag=etag,
                     )
                     return
 
@@ -535,11 +680,18 @@ def _make_handler(backend: RunnerBackend):
                     model_id = int(m.group(1))
                     pack_id = _parse_int_param(qs, "pack")
                     is_int = _parse_bool_param(qs, "interior", default=False)
-                    body = backend.get_building_mesh3d_bytes(model_id, is_interior=is_int, pack_id=pack_id)
+                    fol_param = _parse_bool_param(qs, "foliage", default=False) if "foliage" in qs else None
+                    body = backend.get_building_mesh3d_bytes(
+                        model_id, is_interior=is_int, pack_id=pack_id, foliage_hint=fol_param
+                    )
+                    etag = backend.get_building_mesh3d_etag(
+                        model_id, is_interior=is_int, pack_id=pack_id, foliage_hint=fol_param
+                    )
                     self._send_bytes(
                         body,
                         "application/json; charset=utf-8",
-                        cache_control="private, max-age=300",
+                        cache_control="public, max-age=31536000, immutable",
+                        etag=etag,
                     )
                     return
 
@@ -551,6 +703,8 @@ def _make_handler(backend: RunnerBackend):
                     is_int = _parse_bool_param(qs, "interior", default=False)
                     pal_idx = _parse_int_param(qs, "pal_index")
                     scale = _parse_int_param(qs, "scale", default=1) or 1
+                    hd = _parse_bool_param(qs, "hd", default=False)
+                    map_type = (qs.get("map") or [""])[0]
                     png = backend.get_building_texture_png(
                         model_id,
                         tex_index,
@@ -558,8 +712,25 @@ def _make_handler(backend: RunnerBackend):
                         is_interior=is_int,
                         pack_id=pack_id,
                         scale=scale,
+                        hd=hd,
+                        map_type=map_type,
                     )
-                    self._send_bytes(png, "image/png", cache_control="private, max-age=300")
+                    etag = backend.get_building_texture_etag(
+                        model_id,
+                        tex_index,
+                        pal_index=pal_idx,
+                        is_interior=is_int,
+                        pack_id=pack_id,
+                        scale=scale,
+                        hd=hd,
+                        map_type=map_type,
+                    )
+                    self._send_bytes(
+                        png,
+                        "image/png",
+                        cache_control="public, max-age=31536000, immutable",
+                        etag=etag,
+                    )
                     return
 
                 m = _RE_TEXTURE.match(path)
@@ -568,8 +739,30 @@ def _make_handler(backend: RunnerBackend):
                     tex_index = int(m.group(2))
                     pal_idx = _parse_int_param(qs, "pal_index")
                     scale = _parse_int_param(qs, "scale", default=1) or 1
-                    png = backend.get_texture_png(tex_id, tex_index, pal_index=pal_idx, scale=scale)
-                    self._send_bytes(png, "image/png", cache_control="private, max-age=300")
+                    hd = _parse_bool_param(qs, "hd", default=False)
+                    map_type = (qs.get("map") or [""])[0]
+                    png = backend.get_texture_png(
+                        tex_id,
+                        tex_index,
+                        pal_index=pal_idx,
+                        scale=scale,
+                        hd=hd,
+                        map_type=map_type,
+                    )
+                    etag = backend.get_texture_etag(
+                        tex_id,
+                        tex_index,
+                        pal_index=pal_idx,
+                        scale=scale,
+                        hd=hd,
+                        map_type=map_type,
+                    )
+                    self._send_bytes(
+                        png,
+                        "image/png",
+                        cache_control="public, max-age=31536000, immutable",
+                        etag=etag,
+                    )
                     return
 
                 m = _RE_EVENTS.match(path)
