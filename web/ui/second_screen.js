@@ -328,7 +328,14 @@ export class SecondScreenUI {
   }
 
   setRomInfo(statusData) {
-    if (!this.elRomLabel || !statusData) return;
+    if (!statusData) return;
+    if (Array.isArray(statusData.featured_places) && statusData.featured_places.length > 0) {
+      this.featuredPlaces = statusData.featured_places;
+      if (this.worldData) {
+        this._buildFastTravelPresets();
+      }
+    }
+    if (!this.elRomLabel) return;
     const title = statusData.rom_title || statusData.title || 'Pokémon NDS';
     const code = statusData.game_code || statusData.code || '';
     const profile = statusData.profile?.name || statusData.profile_name || '';
@@ -431,6 +438,33 @@ export class SecondScreenUI {
   _buildFastTravelPresets() {
     if (!this.elPresets) return;
     this.elPresets.innerHTML = '';
+
+    // Prefer backend-verified featured_places (walkable coordinates in towns, caves, grass routes)
+    if (Array.isArray(this.featuredPlaces) && this.featuredPlaces.length > 0) {
+      for (const fp of this.featuredPlaces) {
+        const label = fp.name || fp.location_name || 'Destino';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'preset-btn';
+        btn.textContent = label;
+        btn.title = `Teletransportar a ${label}`;
+        btn.addEventListener('click', () => {
+          this.callbacks.onFastTravel?.({
+            label,
+            name: label,
+            matrixId: fp.matrix_id ?? 0,
+            mx: fp.mx ?? fp.matrix_x ?? 0,
+            my: fp.my ?? fp.matrix_y ?? 0,
+            tileX: fp.tile_x ?? 16,
+            tileY: fp.tile_y ?? 16,
+            chunkId: fp.chunk_id ?? null,
+            headerId: fp.header_id ?? null,
+          });
+        });
+        this.elPresets.appendChild(btn);
+      }
+      return;
+    }
 
     const found = [];
     const seen = new Set();

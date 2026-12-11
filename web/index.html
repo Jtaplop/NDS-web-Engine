@@ -14,6 +14,9 @@
   <!-- Warp / Fast-Travel Fade Curtain -->
   <div id="warp-fade" aria-hidden="true"></div>
 
+  <!-- Wild Encounter Flash Curtain -->
+  <div id="encounter-flash" aria-hidden="true"></div>
+
   <!-- Boot / Initial Loading Overlay -->
   <div id="boot-overlay" role="status" aria-live="polite">
     <div class="boot-card">
@@ -444,6 +447,152 @@
       </section>
     </div>
   </aside>
+
+  <!-- Turn-Based Wild Battle Overlay -->
+  <section id="battle-overlay" class="hidden" role="dialog" aria-modal="true" aria-label="Combate Pokémon">
+    <div class="battle-arena">
+      <header class="battle-top-strip">
+        <div class="battle-zone-pill">
+          <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"></path>
+          </svg>
+          <span>Combate Salvaje · <strong id="battle-zone-label">Teselia</strong></span>
+        </div>
+      </header>
+
+      <div class="battle-stage">
+        <!-- Enemy Row (Top-Right) -->
+        <div class="battle-enemy-row">
+          <div class="battle-hud-card battle-enemy-card">
+            <div class="battle-card-head">
+              <span class="battle-mon-name" id="battle-enemy-name">Patrat</span>
+              <span class="battle-mon-lvl mono" id="battle-enemy-level">Nv. 2</span>
+            </div>
+            <div class="battle-types-row" id="battle-enemy-types"></div>
+            <div class="battle-hp-row">
+              <span class="hp-tag mono">PS</span>
+              <div class="battle-hp-track">
+                <div class="battle-hp-fill hp-high" id="battle-enemy-hp-fill" style="width:100%"></div>
+              </div>
+            </div>
+            <div class="battle-hp-num mono" id="battle-enemy-hp-text">15 / 15</div>
+          </div>
+
+          <div class="battle-sprite-stage battle-enemy-stage">
+            <div class="battle-platform"></div>
+            <img id="battle-enemy-sprite" class="battle-sprite" src="" alt="Pokémon salvaje">
+            <div id="battle-pokeball-anim" class="battle-pokeball hidden" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8">
+                <circle cx="12" cy="12" r="10" fill="#ef4444"></circle>
+                <path d="M2 12h20v0a10 10 0 0 1-20 0Z" fill="#f8fafc"></path>
+                <line x1="2" y1="12" x2="22" y2="12" stroke="#0f172a" stroke-width="2.2"></line>
+                <circle cx="12" cy="12" r="3" fill="#ffffff" stroke="#0f172a" stroke-width="2"></circle>
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <!-- Player Row (Bottom-Left) -->
+        <div class="battle-player-row">
+          <div class="battle-sprite-stage battle-player-stage">
+            <div class="battle-platform"></div>
+            <img id="battle-player-sprite" class="battle-sprite" src="" alt="Tu Pokémon">
+          </div>
+
+          <div class="battle-hud-card battle-player-card">
+            <div class="battle-card-head">
+              <span class="battle-mon-name" id="battle-player-name">Snivy</span>
+              <span class="battle-mon-lvl mono" id="battle-player-level">Nv. 5</span>
+            </div>
+            <div class="battle-types-row" id="battle-player-types"></div>
+            <div class="battle-hp-row">
+              <span class="hp-tag mono">PS</span>
+              <div class="battle-hp-track">
+                <div class="battle-hp-fill hp-high" id="battle-player-hp-fill" style="width:100%"></div>
+              </div>
+            </div>
+            <div class="battle-hp-num mono" id="battle-player-hp-text">20 / 20</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Dialogue & Action Deck -->
+      <div class="battle-bottom-bar">
+        <div class="battle-log-box">
+          <p id="battle-log-text">¡Un Pokémon salvaje apareció!</p>
+        </div>
+
+        <div class="battle-deck">
+          <!-- Root 4 Actions -->
+          <div id="battle-menu-root" class="battle-actions-grid">
+            <button type="button" id="btn-battle-fight" class="battle-action-btn action-fight">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"></polyline>
+                <line x1="13" y1="19" x2="19" y2="13"></line>
+                <line x1="16" y1="16" x2="20" y2="20"></line>
+                <line x1="19" y1="21" x2="21" y2="19"></line>
+              </svg>
+              <span>Luchar</span>
+            </button>
+            <button type="button" id="btn-battle-bag" class="battle-action-btn action-bag">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"></path>
+                <path d="M3 6h18"></path>
+                <path d="M16 10a4 4 0 0 1-8 0"></path>
+              </svg>
+              <span>Mochila</span>
+            </button>
+            <button type="button" id="btn-battle-party" class="battle-action-btn action-party">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <path d="M2 12h7"></path>
+                <path d="M15 12h7"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+              <span>Equipo</span>
+            </button>
+            <button type="button" id="btn-battle-run" class="battle-action-btn action-run">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                <polyline points="16 17 21 12 16 7"></polyline>
+                <line x1="21" y1="12" x2="9" y2="12"></line>
+              </svg>
+              <span>Huir</span>
+            </button>
+          </div>
+
+          <!-- Moves Submenu -->
+          <div id="battle-menu-moves" class="battle-submenu hidden">
+            <div id="battle-moves-grid" class="battle-moves-grid"></div>
+            <button type="button" class="battle-back-btn">Volver</button>
+          </div>
+
+          <!-- Bag Submenu -->
+          <div id="battle-menu-bag" class="battle-submenu hidden">
+            <div class="battle-bag-grid">
+              <button type="button" id="btn-use-pokeball" class="battle-bag-btn">
+                <span class="bag-item-name">Poké Ball</span>
+                <span class="bag-item-desc">Captura Pokémon salvajes</span>
+                <span id="battle-balls-count" class="bag-item-qty mono">x10</span>
+              </button>
+              <button type="button" id="btn-use-potion" class="battle-bag-btn">
+                <span class="bag-item-name">Poción</span>
+                <span class="bag-item-desc">Restaura 20 PS al activo</span>
+                <span id="battle-potions-count" class="bag-item-qty mono">x5</span>
+              </button>
+            </div>
+            <button type="button" class="battle-back-btn">Volver</button>
+          </div>
+
+          <!-- Party Submenu -->
+          <div id="battle-menu-party" class="battle-submenu hidden">
+            <div id="battle-party-grid" class="battle-party-grid"></div>
+            <button type="button" class="battle-back-btn">Volver</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <script type="module" src="./main.js"></script>
 </body>

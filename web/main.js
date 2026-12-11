@@ -7,6 +7,7 @@ import { WorldStreamer } from './engine/streamer.js';
 import { OverworldPhysics } from './engine/physics.js';
 import { HD3DRenderer } from './engine/renderer3d.js';
 import { SecondScreenUI } from './ui/second_screen.js';
+import { BattleUI } from './ui/battle.js';
 
 const TOD_LABELS = {
   morning: 'Mañana',
@@ -56,6 +57,7 @@ class RunnerApp {
     this.elBootStatus = document.getElementById('boot-status');
     this.elBootError = document.getElementById('boot-error');
     this.elWarpFade = document.getElementById('warp-fade');
+    this.elEncounterFlash = document.getElementById('encounter-flash');
 
     // HUD elements
     this.elZoneName = document.getElementById('hud-zone-name');
@@ -78,9 +80,12 @@ class RunnerApp {
     this.physics = null;
     this.renderer = null;
     this.ui = null;
+    this.battleUI = null;
 
     this.ready = false;
     this.isTransitioning = false;
+    this.stepsSinceBattle = 0;
+    this._encounterPending = false;
     this.lastOverworldPos = { mx: 24, my: 22, tileX: 16, tileY: 16, chunkId: 0 };
     this.lastHudChunkId = null;
     this.errors = [];
@@ -155,6 +160,23 @@ class RunnerApp {
           if ((this.streamer.getActiveMatrixId() ?? 0) === 0) {
             this.streamer.updateFocus(st.mx, st.my);
           }
+          this._onPlayerStep(st);
+        },
+        onGrassRustle: () => {
+          // Handled via _onPlayerStep for consistent cooldown & cave support
+        },
+      });
+
+      this.battleUI = new BattleUI({
+        onBattleEnd: (res) => {
+          this.stepsSinceBattle = 0;
+          this.physics?.clearInputs();
+          if (this.battleUI?.party) {
+            this.ui?.setTeamData({ party: this.battleUI.party });
+          }
+          if (res?.outcome === 'caught' && res.enemy?.name) {
+            this.showToast(`¡${res.enemy.name} atrapado!`, 2400);
+          }
         },
       });
 
@@ -174,9 +196,15 @@ class RunnerApp {
       this.ui.syncSettings(this.renderer.getHDSettings(), false);
       this._updateEnvHud();
 
-      // Load sample Pokémon team for 2nd screen asynchronously
+      // Load sample Pokémon team for 2nd screen & battle system
       fetchJson('/api/pokemon/sample')
-        .then((sample) => this.ui.setTeamData(sample))
+        .then((sample) => {
+          this.ui.setTeamData(sample);
+          const list = Array.isArray(sample)
+            ? sample
+            : sample?.party || sample?.team || sample?.pokemon || [];
+          this.battleUI?.setParty(list);
+        })
         .catch(() => this.ui.setTeamData([]));
 
       // Determine spawn in Pueblo Arcilla (Chunk 0)
@@ -295,8 +323,8 @@ class RunnerApp {
         return;
       }
 
-      // Forward movement keys to physics when 2nd screen is closed
-      if (!this.ui?.isOpen) {
+      // Forward movement keys to physics when 2nd screen & battle are closed
+      if (!this.ui?.isOpen && !this.battleUI?.isActive) {
         this.physics?.setKey(e.code, true);
       }
     });
@@ -356,7 +384,12 @@ class RunnerApp {
     this.ui?.close();
 
     await this._withWarpFade(async () => {
-      const targetMatrix = dest.matrixId ?? 0;
+      const targetMatrix = dest.matrixId ?? dest.matrix_id ?? 0;
+      const rawMx = dest.mx ?? dest.matrix_x;
+      const rawMy = dest.my ?? dest.matrix_y;
+      const rawChunkId = dest.chunkId ?? dest.chunk_id;
+      const rawTileX = dest.tileX ?? dest.tile_x;
+      const rawTileY = dest.tileY ?? dest.tile_y;
 
       // Save overworld position if leaving Matrix 0
       if ((this.streamer.getActiveMatrixId() ?? 0) === 0 && targetMatrix !== 0) {
@@ -365,9 +398,9 @@ class RunnerApp {
       }
 
       if (targetMatrix === 0) {
-        let mx = dest.mx;
-        let my = dest.my;
-        let chunkId = dest.chunkId;
+        let mx = rawMx;
+        let my = rawMy;
+        const chunkId = rawChunkId;
 
         if ((mx === null || mx === undefined || my === null || my === undefined) && chunkId !== null && chunkId !== undefined) {
           const cell = this.streamer.findMatrixCellForChunk(chunkId);
@@ -377,25 +410,25 @@ class RunnerApp {
           }
         }
         mx = mx ?? 24;
-        my = my ?? 22;
+        my = my ?? 23;
 
         await this.streamer.loadMatrix(0, mx, my);
         const cellInfo = this.streamer.getMatrixCell(mx, my);
         const cid = chunkId ?? cellInfo?.chunkId ?? 0;
         const walkable = await this.streamer.findWalkableTile(cid);
-        const tx = dest.tileX ?? walkable?.tileX ?? 16;
-        const ty = dest.tileY ?? walkable?.tileY ?? 16;
+        const tx = rawTileX ?? walkable?.tileX ?? 16;
+        const ty = rawTileY ?? walkable?.tileY ?? 16;
         this.physics.teleportTo(mx, my, tx, ty, 'south');
       } else {
-        // Interior / alternate matrix
-        const mx = dest.mx ?? 0;
-        const my = dest.my ?? 0;
+        // Interior / alternate matrix (e.g. Ciudad Porcelana M8, Cueva Electrorroca M23)
+        const mx = rawMx ?? 0;
+        const my = rawMy ?? 0;
         await this.streamer.loadMatrix(targetMatrix, mx, my);
         const cellInfo = this.streamer.getMatrixCell(mx, my);
-        const cid = dest.chunkId ?? cellInfo?.chunkId;
+        const cid = rawChunkId ?? cellInfo?.chunkId;
         const walkable = cid !== null && cid !== undefined ? await this.streamer.findWalkableTile(cid) : null;
-        const tx = dest.tileX ?? walkable?.tileX ?? 16;
-        const ty = dest.tileY ?? walkable?.tileY ?? 16;
+        const tx = rawTileX ?? walkable?.tileX ?? 16;
+        const ty = rawTileY ?? walkable?.tileY ?? 16;
         this.physics.teleportTo(mx, my, tx, ty, 'north');
       }
     });
@@ -508,7 +541,7 @@ class RunnerApp {
     const dt = Math.min(0.05, Math.max(0.001, (now - this._lastFrameTime) / 1000));
     this._lastFrameTime = now;
 
-    if (!this.isTransitioning && this.physics && this.renderer) {
+    if (!this.isTransitioning && !this.battleUI?.isActive && this.physics && this.renderer) {
       const yaw = this.renderer.getCameraYaw ? this.renderer.getCameraYaw() : 0;
       this.physics.update(dt, yaw);
     }
@@ -543,6 +576,62 @@ class RunnerApp {
     }
   }
 
+  _onPlayerStep(st) {
+    if (this.isTransitioning || this._encounterPending || this.battleUI?.isActive || this.ui?.isOpen) {
+      return;
+    }
+    this.stepsSinceBattle++;
+    if (st.noclip) return;
+
+    const zoneInfo = this.streamer?.getCurrentZoneInfo(st.x, st.z);
+    const zName = (zoneInfo?.locationName || '').toLowerCase();
+    const isCave = zName.includes('cueva') || zName.includes('monte') || zName.includes('calle victoria');
+    if (!st.inTallGrass && !isCave) return;
+
+    // Roll ~14% encounter chance after 3-step cooldown
+    if (this.stepsSinceBattle >= 3 && Math.random() < 0.14) {
+      this.triggerWildEncounter('grass');
+    }
+  }
+
+  async triggerWildEncounter(terrain = 'grass') {
+    if (this._encounterPending || this.battleUI?.isActive) return;
+    this._encounterPending = true;
+    this.physics?.clearInputs();
+
+    try {
+      const st = this.physics?.getState();
+      const zoneInfo = st ? this.streamer?.getCurrentZoneInfo(st.x, st.z) : null;
+      const headerId = zoneInfo?.headerId ?? 317;
+      const seasonMap = { spring: 0, summer: 1, autumn: 2, winter: 3 };
+      const seasonIdx = seasonMap[this.renderer?.getHDSettings()?.season] ?? 0;
+
+      // Crisp encounter flash
+      this.elEncounterFlash?.classList.add('active');
+      const wildPromise = fetchJson(
+        `/api/battle/wild?header_id=${encodeURIComponent(headerId)}&terrain=${encodeURIComponent(terrain)}&season=${seasonIdx}`
+      );
+      await sleep(120);
+      this.elEncounterFlash?.classList.remove('active');
+      await sleep(90);
+      this.elEncounterFlash?.classList.add('active');
+
+      const wildData = await wildPromise;
+      await sleep(110);
+      this.elEncounterFlash?.classList.remove('active');
+
+      this.stepsSinceBattle = 0;
+      this.battleUI?.start(wildData);
+      return wildData;
+    } catch (err) {
+      this.elEncounterFlash?.classList.remove('active');
+      this.errors.push(err?.message || String(err));
+      return null;
+    } finally {
+      this._encounterPending = false;
+    }
+  }
+
   _exposeDebugHandle() {
     window.__RUNNER__ = {
       app: this,
@@ -550,6 +639,7 @@ class RunnerApp {
       physics: this.physics,
       renderer: this.renderer,
       ui: this.ui,
+      battleUI: this.battleUI,
       get ready() {
         return this.app.ready;
       },
@@ -567,6 +657,7 @@ class RunnerApp {
           rendererStats: this.renderer?.getStats() || null,
           streamerStats: this.streamer?.getStats() || null,
           secondScreenOpen: Boolean(this.ui?.isOpen),
+          battle: this.battleUI?.getState() || { active: false },
           errors: this.errors,
         };
       },
@@ -576,6 +667,11 @@ class RunnerApp {
       toggleSecondScreen: () => this.ui?.toggle(),
       setHDSettings: (opts) => this.applyHDSettings(opts),
       setNoclip: (val) => this.setNoclip(val),
+      triggerWildEncounter: (terrain = 'grass') => this.triggerWildEncounter(terrain),
+      getBattleState: () => this.battleUI?.getState() || { active: false },
+      battleMove: (idx = 0) => this.battleUI?.useMove(idx),
+      battleThrowBall: () => this.battleUI?.throwBall(),
+      battleRun: () => this.battleUI?.run(),
     };
   }
 }

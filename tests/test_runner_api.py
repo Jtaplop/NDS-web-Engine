@@ -69,6 +69,15 @@ class RunnerApiTestCase(unittest.TestCase):
         self.assertEqual(start["tile_x"], 15)
         self.assertEqual(start["tile_y"], 15)
 
+        featured = data.get("featured_places", [])
+        self.assertGreaterEqual(len(featured), 7)
+        for place in featured:
+            cid = place["chunk_id"]
+            hid = place["header_id"]
+            _, _, chunk = self._get_json(f"/api/chunk/{cid}?header_id={hid}&mx={place['mx']}&my={place['my']}")
+            tile = next(t for t in chunk["tiles"] if t["x"] == place["tile_x"] and t["y"] == place["tile_y"])
+            self.assertTrue(tile["walkable"], f"Featured place {place['name']} must be walkable at ({place['tile_x']},{place['tile_y']})")
+
     def test_02_world_and_matrices(self) -> None:
         status, _, world = self._get_json("/api/world")
         self.assertEqual(status, 200)
@@ -195,13 +204,34 @@ class RunnerApiTestCase(unittest.TestCase):
         self.assertIn("name", first)
         self.assertGreater(first["level"], 0)
         self.assertGreater(first["max_hp"], 0)
-        self.assertTrue(first["sprite_url"].startswith("/api/sprites/"))
+        self.assertIn("stats", first)
+        self.assertGreater(first["stats"]["hp"], 0)
+        self.assertGreaterEqual(len(first["moves"]), 1)
+        self.assertIn("power", first["moves"][0])
+        self.assertTrue(first["sprite_front_url"].startswith("/api/sprites/"))
+        self.assertTrue(first["sprite_back_url"].startswith("/api/sprites/"))
 
         sst, _, png = self._get_bytes(first["sprite_url"])
         self.assertEqual(sst, 200)
         self.assertTrue(png.startswith(PNG_SIGNATURE))
 
-    def test_08_unknown_api_returns_404(self) -> None:
+    def test_08_encounters_and_wild_battle(self) -> None:
+        # Ruta 1 (header 317), Ruta 13 (header 370), Cueva Electrorroca 1F (header 195)
+        for hid in (317, 370, 195):
+            st, _, enc = self._get_json(f"/api/encounters/{hid}?season=0")
+            self.assertEqual(st, 200)
+            self.assertGreater(len(enc["tables"]["grass"]), 0, f"Header {hid} must have grass/cave encounter slots")
+
+            st_b, _, wild = self._get_json(f"/api/battle/wild?header_id={hid}&terrain=grass&season=0")
+            self.assertEqual(st_b, 200)
+            self.assertGreater(wild["species_id"], 0)
+            self.assertGreater(wild["level"], 0)
+            self.assertGreater(wild["max_hp"], 0)
+            self.assertGreater(wild["catch_rate"], 0)
+            self.assertGreaterEqual(len(wild["moves"]), 1)
+            self.assertTrue(wild["sprite_front_url"].startswith("/api/sprites/"))
+
+    def test_09_unknown_api_returns_404(self) -> None:
         with self.assertRaises(HTTPError) as ctx:
             urlopen(f"{self.base_url}/api/does_not_exist", timeout=5)
         self.assertEqual(ctx.exception.code, 404)

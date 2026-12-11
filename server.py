@@ -16,8 +16,10 @@ from urllib.parse import parse_qs, unquote, urlparse
 import webbrowser
 
 from core.buildings import BuildingStore
+from core.encounters import EncountersStore
 from core.events import EventsStore
 from core.maps import MapsStore
+from core.moves import MovesStore
 from core.narc import NARCArchive
 from core.nds_rom import NDSRom
 from core.pokemon import PokemonStore
@@ -42,6 +44,93 @@ _SAMPLE_PARTY_SPEC: tuple[tuple[int, int, float], ...] = (
     (522, 13, 0.78),  # Blitzle
 )
 
+_FEATURED_PLACES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "pueblo_arcilla",
+        "name": "Pueblo Arcilla",
+        "category": "Pueblo",
+        "chunk_id": 0,
+        "header_id": 389,
+        "matrix_id": 0,
+        "mx": 24,
+        "my": 23,
+        "tile_x": 15,
+        "tile_y": 15,
+    },
+    {
+        "id": "ruta_1_hierba",
+        "name": "Ruta 1 (Hierba)",
+        "category": "Ruta",
+        "chunk_id": 3,
+        "header_id": 317,
+        "matrix_id": 0,
+        "mx": 24,
+        "my": 22,
+        "tile_x": 20,
+        "tile_y": 19,
+    },
+    {
+        "id": "ciudad_gres",
+        "name": "Ciudad Gres",
+        "category": "Ciudad",
+        "chunk_id": 11,
+        "header_id": 6,
+        "matrix_id": 0,
+        "mx": 23,
+        "my": 18,
+        "tile_x": 17,
+        "tile_y": 16,
+    },
+    {
+        "id": "ciudad_porcelana",
+        "name": "Ciudad Porcelana",
+        "category": "Ciudad",
+        "chunk_id": 115,
+        "header_id": 37,
+        "matrix_id": 8,
+        "mx": 0,
+        "my": 0,
+        "tile_x": 16,
+        "tile_y": 16,
+    },
+    {
+        "id": "ciudad_mayolica",
+        "name": "Ciudad Mayólica",
+        "category": "Ciudad",
+        "chunk_id": 38,
+        "header_id": 62,
+        "matrix_id": 0,
+        "mx": 12,
+        "my": 13,
+        "tile_x": 16,
+        "tile_y": 21,
+    },
+    {
+        "id": "cueva_electrorroca",
+        "name": "Cueva Electrorroca",
+        "category": "Cueva",
+        "chunk_id": 300,
+        "header_id": 195,
+        "matrix_id": 23,
+        "mx": 0,
+        "my": 0,
+        "tile_x": 16,
+        "tile_y": 15,
+    },
+    {
+        "id": "ruta_13",
+        "name": "Ruta 13",
+        "category": "Ruta",
+        "chunk_id": 85,
+        "header_id": 370,
+        "matrix_id": 0,
+        "mx": 21,
+        "my": 5,
+        "tile_x": 16,
+        "tile_y": 15,
+    },
+)
+
 _RE_MATRIX = re.compile(r"^/api/matrix/(\d+)$")
 _RE_CHUNK = re.compile(r"^/api/chunk/(\d+)$")
 _RE_CHUNK_MESH = re.compile(r"^/api/chunk/(\d+)/mesh3d$")
@@ -49,6 +138,7 @@ _RE_BUILDING_MESH = re.compile(r"^/api/building/(\d+)/mesh3d$")
 _RE_BUILDING_TEX = re.compile(r"^/api/building/(\d+)/tex/(\d+)\.png$")
 _RE_TEXTURE = re.compile(r"^/api/(?:maps/)?textures/(\d+)/(\d+)\.png$")
 _RE_EVENTS = re.compile(r"^/api/events/(\d+)$")
+_RE_ENCOUNTERS = re.compile(r"^/api/encounters/(\d+)$")
 _RE_SPRITE_PNG = re.compile(r"^/api/sprites/(\d+)/image\.png$")
 
 
@@ -95,6 +185,15 @@ class RunnerBackend:
         self.buildings = BuildingStore(self.rom, profile=self.profile, narc_cache=self.narc_cache)
         self.events = EventsStore(self.rom, self.maps, profile=self.profile, narc_cache=self.narc_cache)
         self.pokemon = PokemonStore(self.rom, narc_cache=self.narc_cache)
+        self.moves = MovesStore(self.rom, narc_cache=self.narc_cache)
+        self.encounters = EncountersStore(
+            self.rom,
+            self.maps,
+            self.pokemon,
+            self.moves,
+            profile=self.profile,
+            narc_cache=self.narc_cache,
+        )
         self.sprites = SpritesStore(self.rom, narc_cache=self.narc_cache)
 
         # Serialized response caches (bytes) for near-instant serving
@@ -123,6 +222,7 @@ class RunnerBackend:
                 "tile_y": self.profile.start_tile_y,
                 "location_name": self.profile.start_location_label,
             },
+            "featured_places": list(_FEATURED_PLACES),
         }
 
     def get_world_bytes(self) -> bytes:
@@ -262,35 +362,29 @@ class RunnerBackend:
         with self.lock:
             return self.events.get_zone_events(header_id)
 
+    def get_encounters(self, header_id: int, season: int = 0) -> dict[str, Any]:
+        with self.lock:
+            return self.encounters.get_zone_encounters(header_id, season=season)
+
+    def roll_wild_battle(
+        self,
+        header_id: int,
+        terrain: str = "grass",
+        season: int = 0,
+    ) -> dict[str, Any]:
+        with self.lock:
+            return self.encounters.roll_wild_pokemon(header_id, terrain=terrain, season=season)
+
     def get_sample_pokemon_bytes(self) -> bytes:
         with self.lock:
             if self._sample_pokemon_json is None:
-                meta = self.pokemon.get_metadata()
-                type_names = {t["id"]: t["name"] for t in meta.get("types", [])}
                 party: list[dict[str, Any]] = []
                 for slot_idx, (species_id, level, hp_ratio) in enumerate(_SAMPLE_PARTY_SPEC):
-                    p = self.pokemon.get_pokemon(species_id)
-                    stats = p.get("base_stats") or {}
-                    base_hp = int(stats.get("hp", 50))
-                    max_hp = int(((2 * base_hp + 15) * level) // 100) + level + 10
-                    cur_hp = max(1, int(round(max_hp * hp_ratio)))
-                    t1_id = p.get("type1", 0)
-                    t2_id = p.get("type2", t1_id)
-                    types = [type_names.get(t1_id, f"Tipo {t1_id}")]
-                    if t2_id != t1_id:
-                        types.append(type_names.get(t2_id, f"Tipo {t2_id}"))
-                    party.append(
-                        {
-                            "slot": slot_idx,
-                            "species_id": species_id,
-                            "name": p.get("name", f"#{species_id}"),
-                            "level": level,
-                            "hp": cur_hp,
-                            "max_hp": max_hp,
-                            "types": types,
-                            "sprite_url": f"/api/sprites/{species_id}/image.png?scale=2",
-                        }
+                    combatant = self.encounters.build_pokemon_combatant(
+                        species_id, level, hp_ratio=hp_ratio
                     )
+                    combatant["slot"] = slot_idx
+                    party.append(combatant)
                 payload = {"party": party}
                 self._sample_pokemon_json = json.dumps(
                     payload, ensure_ascii=False, separators=(",", ":")
@@ -482,6 +576,28 @@ def _make_handler(backend: RunnerBackend):
                 if m:
                     header_id = int(m.group(1))
                     self._send_json(backend.get_events(header_id), cache_control="private, max-age=300")
+                    return
+
+                m = _RE_ENCOUNTERS.match(path)
+                if m:
+                    header_id = int(m.group(1))
+                    season = _parse_int_param(qs, "season", default=0) or 0
+                    self._send_json(
+                        backend.get_encounters(header_id, season=season),
+                        cache_control="private, max-age=300",
+                    )
+                    return
+
+                if path == "/api/battle/wild":
+                    header_id = _parse_int_param(qs, "header_id", default=317)
+                    if header_id is None:
+                        header_id = 317
+                    terrain = (qs.get("terrain") or ["grass"])[0]
+                    season = _parse_int_param(qs, "season", default=0) or 0
+                    self._send_json(
+                        backend.roll_wild_battle(header_id, terrain=terrain, season=season),
+                        cache_control="no-store",
+                    )
                     return
 
                 m = _RE_SPRITE_PNG.match(path)
