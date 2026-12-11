@@ -1,5 +1,5 @@
 /**
- * Secondary Screen (Nintendo DS Bottom Touch Screen) Floating Pop-up UI
+ * PokéForge Runner — PokeMMO-Style Floating Tab Menu (SecondScreenUI)
  * Zero external dependencies, zero Unicode emojis, pure ES6 module.
  */
 
@@ -11,7 +11,6 @@ const TYPE_COLORS = {
   fire: '#ef4444',
   agua: '#3b82f6',
   water: '#3b82f6',
-  eléctrico: '#eab308',
   electrico: '#eab308',
   electric: '#eab308',
   hielo: '#38bdf8',
@@ -24,7 +23,6 @@ const TYPE_COLORS = {
   ground: '#d97706',
   volador: '#818cf8',
   flying: '#818cf8',
-  psíquico: '#ec4899',
   psiquico: '#ec4899',
   psychic: '#ec4899',
   bicho: '#84cc16',
@@ -33,7 +31,6 @@ const TYPE_COLORS = {
   rock: '#a16207',
   fantasma: '#6366f1',
   ghost: '#6366f1',
-  dragón: '#4f46e5',
   dragon: '#4f46e5',
   siniestro: '#475569',
   dark: '#475569',
@@ -53,13 +50,25 @@ const FAST_TRAVEL_TARGETS = [
 ];
 
 const PREVIEW_CHAR_COLORS = {
-  b: '#e59a3c', // building
-  d: '#f43f5e', // door / warp
-  a: '#0ea5e9', // water
-  g: '#22c55e', // tall grass
-  l: '#a16207', // ledge
-  w: '#647d6b', // walkable ground/path
-  '.': '#1b2b34', // blocked / trees / border
+  b: '#e59a3c',
+  d: '#f43f5e',
+  a: '#0ea5e9',
+  g: '#22c55e',
+  l: '#a16207',
+  w: '#647d6b',
+  '.': '#1b2b34',
+};
+
+const VIEW_TITLES = {
+  home: 'Menú Principal',
+  team: 'Equipo Pokémon',
+  bag: 'Mochila',
+  trainer: 'Personaje e Historia',
+  pokedex: 'Pokédex de Teselia',
+  map: 'Mapa de Teselia',
+  zone: 'Zonas y Warps',
+  graphics: 'Ajustes',
+  help: 'Ayuda y Controles',
 };
 
 function escapeHtml(str) {
@@ -78,30 +87,23 @@ function normalizeStr(s) {
 }
 
 export class SecondScreenUI {
-  /**
-   * @param {Object} callbacks
-   * @param {(dest: Object) => void} callbacks.onFastTravel
-   * @param {(settings: Object) => void} callbacks.onSettingsChange
-   * @param {(enabled: boolean) => void} callbacks.onNoclipChange
-   * @param {(warp: Object) => void} callbacks.onWarp
-   * @param {() => void} callbacks.onReturnOverworld
-   * @param {(open: boolean) => void} [callbacks.onToggle]
-   */
   constructor(callbacks = {}) {
     this.callbacks = callbacks;
+    this.story = callbacks.story || null;
     this.isOpen = false;
-    this.activeTab = 'map';
+    this.activeTab = 'home';
 
     this.worldData = null;
     this.zonesByHeader = new Map();
-    this.matrixGrid = null; // 2D array [y][x] -> cell object or chunkId
+    this.matrixGrid = null;
     this.matrixWidth = 29;
     this.matrixHeight = 27;
-    this.cellSize = 18;
+    this.cellSize = 16;
 
     this.playerState = { mx: 0, my: 0, tileX: 16, tileY: 16, matrixId: 0 };
     this.currentZoneInfo = null;
     this.hoverCell = null;
+    this.seasonLabel = 'Primavera';
 
     this._cacheElements();
     this._bindEvents();
@@ -113,10 +115,31 @@ export class SecondScreenUI {
     this.elDragHandle = document.getElementById('ds-drag-handle');
     this.elRomLabel = document.getElementById('ds-rom-label');
     this.elBtnClose = document.getElementById('btn-close-ds');
-    this.elTabs = Array.from(document.querySelectorAll('.ds-tab'));
-    this.elPanels = Array.from(document.querySelectorAll('.ds-panel'));
+    this.elBtnSettings = document.getElementById('btn-pm-settings');
+    this.elBtnBackHome = document.getElementById('btn-pm-back-home');
+    this.elSubviewBar = document.getElementById('pm-subview-bar');
+    this.elSubviewTitle = document.getElementById('pm-subview-title');
 
-    // Map tab
+    // Header info
+    this.elLocationName = document.getElementById('pm-location-name');
+    this.elLocationScope = document.getElementById('pm-location-scope');
+    this.elClockSeason = document.getElementById('pm-clock-season');
+    this.elMoney = document.getElementById('pm-money');
+
+    // Home info & actions
+    this.elHomeTeamSub = document.getElementById('pm-home-team-sub');
+    this.elHomeBagSub = document.getElementById('pm-home-bag-sub');
+    this.elHomeDexSub = document.getElementById('pm-home-dex-sub');
+    this.elObjectiveText = document.getElementById('pm-objective-text');
+    this.elBtnChooseStarter = document.getElementById('btn-pm-choose-starter');
+    this.elBtnSave = document.getElementById('btn-pm-save');
+    this.elBtnExit = document.getElementById('btn-pm-exit');
+    this.elBtnResetSave = document.getElementById('btn-reset-save');
+
+    this.elPanels = Array.from(document.querySelectorAll('.ds-panel'));
+    this.elMenuButtons = Array.from(document.querySelectorAll('[data-open-view]'));
+
+    // Map
     this.elMapCanvas = document.getElementById('world-map-canvas');
     this.mapCtx = this.elMapCanvas ? this.elMapCanvas.getContext('2d') : null;
     this.elMapTooltip = document.getElementById('map-tooltip');
@@ -125,28 +148,28 @@ export class SecondScreenUI {
     this.elZoneSearch = document.getElementById('zone-search-input');
     this.elZoneResults = document.getElementById('zone-search-results');
 
-    // Graphics tab
-    this.elCtrlVisualStyle = document.getElementById('ctrl-visual-style');
+    // Graphics / Settings
     this.elCtrlTod = document.getElementById('ctrl-time-of-day');
     this.elCtrlSeason = document.getElementById('ctrl-season');
     this.elCtrlCamera = document.getElementById('ctrl-camera');
     this.elCtrlZoom = document.getElementById('ctrl-zoom');
     this.elCtrlZoomVal = document.getElementById('ctrl-zoom-val');
-    this.elOptCharacters3D = document.getElementById('opt-characters3d');
-    this.elOptBloom = document.getElementById('opt-bloom');
-    this.elOptTiltShift = document.getElementById('opt-tiltshift');
     this.elOptBuildings = document.getElementById('opt-buildings');
-    this.elOptShadows = document.getElementById('opt-shadows');
     this.elOptWater = document.getElementById('opt-water');
     this.elOptFog = document.getElementById('opt-fog');
     this.elOptCollisions = document.getElementById('opt-collisions');
     this.elOptNoclip = document.getElementById('opt-noclip');
 
-    // Team tab
+    // Team / Bag / Trainer / Pokedex
     this.elTeamGrid = document.getElementById('team-grid');
     this.elTeamCount = document.getElementById('team-count-badge');
+    this.elBagGrid = document.getElementById('bag-grid');
+    this.elBagMoneyBadge = document.getElementById('bag-money-badge');
+    this.elTrainerWrap = document.getElementById('trainer-card-wrap');
+    this.elPokedexGrid = document.getElementById('pokedex-grid');
+    this.elPokedexCount = document.getElementById('pokedex-count-badge');
 
-    // Zone & Warps tab
+    // Zone & Warps
     this.elZoneMetaGrid = document.getElementById('zone-meta-grid');
     this.elWarpsList = document.getElementById('zone-warps-list');
     this.elWarpsCount = document.getElementById('warps-count');
@@ -155,18 +178,37 @@ export class SecondScreenUI {
   }
 
   _bindEvents() {
-    this.elBtnClose?.addEventListener('click', () => this.close());
+    this.elBtnClose?.addEventListener('click', () => {
+      if (this.activeTab !== 'home') {
+        this.setTab('home');
+      } else {
+        this.close();
+      }
+    });
+    this.elBtnExit?.addEventListener('click', () => this.close());
+    this.elBtnBackHome?.addEventListener('click', () => this.setTab('home'));
+    this.elBtnSettings?.addEventListener('click', () => this.setTab('graphics'));
 
-    for (const tabBtn of this.elTabs) {
-      tabBtn.addEventListener('click', () => {
-        this.setTab(tabBtn.dataset.tab);
+    this.elBtnSave?.addEventListener('click', () => {
+      this.callbacks.onSave?.();
+    });
+
+    this.elBtnChooseStarter?.addEventListener('click', () => {
+      this.close();
+      this.callbacks.onChooseStarterPrompt?.();
+    });
+
+    this.elBtnResetSave?.addEventListener('click', () => {
+      this.callbacks.onResetSave?.();
+    });
+
+    for (const btn of this.elMenuButtons) {
+      btn.addEventListener('click', () => {
+        this.setTab(btn.dataset.openView);
       });
     }
 
     // Segmented controls
-    this._bindSegmented(this.elCtrlVisualStyle, (val) => {
-      this.callbacks.onSettingsChange?.({ visualStyle: val });
-    });
     this._bindSegmented(this.elCtrlTod, (val) => {
       this.callbacks.onSettingsChange?.({ timeOfDay: val });
     });
@@ -187,20 +229,8 @@ export class SecondScreenUI {
     });
 
     // Toggles
-    this.elOptCharacters3D?.addEventListener('change', () => {
-      this.callbacks.onSettingsChange?.({ characters3D: this.elOptCharacters3D.checked });
-    });
-    this.elOptBloom?.addEventListener('change', () => {
-      this.callbacks.onSettingsChange?.({ enableBloom: this.elOptBloom.checked });
-    });
-    this.elOptTiltShift?.addEventListener('change', () => {
-      this.callbacks.onSettingsChange?.({ enableTiltShift: this.elOptTiltShift.checked });
-    });
     this.elOptBuildings?.addEventListener('change', () => {
       this.callbacks.onSettingsChange?.({ showBuildings: this.elOptBuildings.checked });
-    });
-    this.elOptShadows?.addEventListener('change', () => {
-      this.callbacks.onSettingsChange?.({ enableShadows: this.elOptShadows.checked });
     });
     this.elOptWater?.addEventListener('change', () => {
       this.callbacks.onSettingsChange?.({ animatedWater: this.elOptWater.checked });
@@ -215,17 +245,14 @@ export class SecondScreenUI {
       this.callbacks.onNoclipChange?.(this.elOptNoclip.checked);
     });
 
-    // Return to overworld
     this.elReturnOverworld?.addEventListener('click', () => {
       this.callbacks.onReturnOverworld?.();
     });
 
-    // Zone search
     this.elZoneSearch?.addEventListener('input', () => {
       this._renderZoneSearchList(this.elZoneSearch.value);
     });
 
-    // Interactive world map canvas
     if (this.elMapCanvas) {
       this.elMapCanvas.addEventListener('mousemove', (e) => this._onMapMouseMove(e));
       this.elMapCanvas.addEventListener('mouseleave', () => {
@@ -278,10 +305,8 @@ export class SecondScreenUI {
       const rect = this.elPopup.getBoundingClientRect();
       const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
       const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
-      const nextLeft = Math.min(maxLeft, Math.max(8, origLeft + dx));
-      const nextTop = Math.min(maxTop, Math.max(8, origTop + dy));
-      this.elPopup.style.left = `${nextLeft}px`;
-      this.elPopup.style.top = `${nextTop}px`;
+      this.elPopup.style.left = `${Math.min(maxLeft, Math.max(8, origLeft + dx))}px`;
+      this.elPopup.style.top = `${Math.min(maxTop, Math.max(8, origTop + dy))}px`;
     });
 
     window.addEventListener('mouseup', () => {
@@ -289,9 +314,15 @@ export class SecondScreenUI {
     });
   }
 
-  open(tab = null) {
-    if (tab) this.setTab(tab);
+  setStory(story) {
+    this.story = story;
+    this.refreshStoryUI();
+  }
+
+  open(tab = 'home') {
+    this.setTab(tab || 'home');
     this.isOpen = true;
+    this.refreshStoryUI();
     this.elPopup?.classList.remove('hidden');
     if (this.activeTab === 'map') {
       this.drawWorldMap();
@@ -306,25 +337,65 @@ export class SecondScreenUI {
     this.callbacks.onToggle?.(false);
   }
 
-  toggle() {
+  toggle(tab = 'home') {
     if (this.isOpen) this.close();
-    else this.open();
+    else this.open(tab);
   }
 
   setTab(tabId) {
     if (!tabId) return;
-    this.activeTab = tabId;
-    for (const btn of this.elTabs) {
-      const active = btn.dataset.tab === tabId;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-selected', active ? 'true' : 'false');
-    }
+    const resolved = tabId === 'options' ? 'graphics' : tabId;
+    this.activeTab = resolved;
+
     for (const panel of this.elPanels) {
-      panel.classList.toggle('active', panel.dataset.panel === tabId);
+      panel.classList.toggle('active', panel.dataset.panel === resolved);
     }
-    if (tabId === 'map') {
-      this.drawWorldMap();
+
+    const isHome = resolved === 'home';
+    this.elSubviewBar?.classList.toggle('hidden', isHome);
+    if (this.elSubviewTitle) {
+      this.elSubviewTitle.textContent = VIEW_TITLES[resolved] || resolved;
     }
+
+    if (resolved === 'map') this.drawWorldMap();
+    if (resolved === 'team') this._renderTeamSubview();
+    if (resolved === 'bag') this._renderBagSubview();
+    if (resolved === 'trainer') this._renderTrainerSubview();
+    if (resolved === 'pokedex') this._renderPokedexSubview();
+  }
+
+  refreshStoryUI() {
+    if (!this.story) return;
+    const st = this.story.getState();
+    const dex = this.story.getPokedexCounts();
+    const moneyText = `$${st.money ?? 3000}`;
+
+    if (this.elMoney) this.elMoney.textContent = moneyText;
+    if (this.elBagMoneyBadge) this.elBagMoneyBadge.textContent = moneyText;
+    if (this.elClockSeason) {
+      this.elClockSeason.textContent = this.story.getClockString(this.seasonLabel);
+    }
+    if (this.elHomeTeamSub) {
+      this.elHomeTeamSub.textContent = `${st.party.length} / 6 Pokémon`;
+    }
+    if (this.elHomeBagSub) {
+      const totalItems = (st.bag.pokeball || 0) + (st.bag.potion || 0) + (st.bag.superPotion || 0);
+      this.elHomeBagSub.textContent = `${totalItems} objetos en bolsa`;
+    }
+    if (this.elHomeDexSub) {
+      this.elHomeDexSub.textContent = `${dex.caught} atrapados · ${dex.seen} vistos`;
+    }
+    if (this.elObjectiveText) {
+      this.elObjectiveText.textContent = this.story.getObjective();
+    }
+    if (this.elBtnChooseStarter) {
+      this.elBtnChooseStarter.classList.toggle('hidden', Boolean(st.flags.receivedStarter));
+    }
+
+    if (this.activeTab === 'team') this._renderTeamSubview();
+    if (this.activeTab === 'bag') this._renderBagSubview();
+    if (this.activeTab === 'trainer') this._renderTrainerSubview();
+    if (this.activeTab === 'pokedex') this._renderPokedexSubview();
   }
 
   setRomInfo(statusData) {
@@ -338,11 +409,7 @@ export class SecondScreenUI {
     if (!this.elRomLabel) return;
     const title = statusData.rom_title || statusData.title || 'Pokémon NDS';
     const code = statusData.game_code || statusData.code || '';
-    const profile = statusData.profile?.name || statusData.profile_name || '';
-    const parts = [title];
-    if (code) parts.push(`(${code})`);
-    if (profile) parts.push(`· ${profile}`);
-    this.elRomLabel.textContent = parts.join(' ');
+    this.elRomLabel.textContent = code ? `${title} (${code})` : title;
   }
 
   setWorldData(worldData) {
@@ -357,12 +424,10 @@ export class SecondScreenUI {
       }
     }
 
-    // Parse Matrix 0 dimensions & flat cells array [{x, y, chunk_id, header_id, location_name, ...}]
     const mat = worldData?.matrix || worldData?.matrix0 || worldData || {};
     this.matrixWidth = mat.width || worldData?.width || 29;
     this.matrixHeight = mat.height || worldData?.height || 27;
 
-    // Build a fast 2D grid [y][x] from flat cells or 2D array
     this.matrixGrid = Array.from({ length: this.matrixHeight }, () =>
       new Array(this.matrixWidth).fill(null)
     );
@@ -439,7 +504,6 @@ export class SecondScreenUI {
     if (!this.elPresets) return;
     this.elPresets.innerHTML = '';
 
-    // Prefer backend-verified featured_places (walkable coordinates in towns, caves, grass routes)
     if (Array.isArray(this.featuredPlaces) && this.featuredPlaces.length > 0) {
       for (const fp of this.featuredPlaces) {
         const label = fp.name || fp.location_name || 'Destino';
@@ -468,18 +532,13 @@ export class SecondScreenUI {
 
     const found = [];
     const seen = new Set();
-
-    // Try to match each famous Unova location in Matrix 0 cells first, then in zones
     for (const targetName of FAST_TRAVEL_TARGETS) {
       const normTarget = normalizeStr(targetName);
       let match = null;
-
-      // Search Matrix 0 cells
       for (let y = 0; y < this.matrixHeight && !match; y++) {
         for (let x = 0; x < this.matrixWidth && !match; x++) {
           const cell = this._getCellInfo(x, y);
-          if (!cell) continue;
-          if (normalizeStr(cell.name).includes(normTarget)) {
+          if (cell && normalizeStr(cell.name).includes(normTarget)) {
             match = {
               label: targetName,
               matrixId: 0,
@@ -492,51 +551,9 @@ export class SecondScreenUI {
           }
         }
       }
-
-      // Fallback: search all zones (for caves / interiors like Cueva Electrorroca)
-      if (!match && this.worldData?.zones) {
-        const z = this.worldData.zones.find((item) =>
-          normalizeStr(item.location_name || item.name).includes(normTarget)
-        );
-        if (z) {
-          match = {
-            label: targetName,
-            matrixId: z.matrix_id ?? 0,
-            mx: z.mx ?? 0,
-            my: z.my ?? 0,
-            chunkId: z.chunk_id ?? z.first_chunk_id ?? null,
-            headerId: z.header_id ?? z.id ?? null,
-            name: z.location_name || z.name || targetName,
-          };
-        }
-      }
-
       if (match && !seen.has(match.label)) {
         seen.add(match.label);
         found.push(match);
-      }
-    }
-
-    // If very few matched (e.g. English ROM names), pick distinct Matrix 0 region labels
-    if (found.length < 4 && Array.isArray(this.worldData?.region_labels)) {
-      for (const lbl of this.worldData.region_labels.slice(0, 8)) {
-        const name = lbl.location_name || lbl.name || lbl.label;
-        if (!name || seen.has(name)) continue;
-        const mx = Math.round(lbl.cx ?? lbl.x ?? lbl.mx ?? 0);
-        const my = Math.round(lbl.cy ?? lbl.y ?? lbl.my ?? 0);
-        const cell = this._getCellInfo(mx, my);
-        if (cell) {
-          seen.add(name);
-          found.push({
-            label: name,
-            matrixId: 0,
-            mx,
-            my,
-            chunkId: lbl.chunk_id ?? cell.chunkId,
-            headerId: lbl.header_id ?? cell.headerId,
-            name,
-          });
-        }
       }
     }
 
@@ -545,10 +562,7 @@ export class SecondScreenUI {
       btn.type = 'button';
       btn.className = 'preset-btn';
       btn.textContent = item.label;
-      btn.title = `Teletransportar a ${item.name}`;
-      btn.addEventListener('click', () => {
-        this.callbacks.onFastTravel?.(item);
-      });
+      btn.addEventListener('click', () => this.callbacks.onFastTravel?.(item));
       this.elPresets.appendChild(btn);
     }
   }
@@ -611,11 +625,7 @@ export class SecondScreenUI {
         this.playerState.tileX !== playerState.tileX ||
         this.playerState.tileY !== playerState.tileY ||
         this.playerState.matrixId !== nextMatrixId;
-      this.playerState = {
-        ...this.playerState,
-        ...playerState,
-        matrixId: nextMatrixId,
-      };
+      this.playerState = { ...this.playerState, ...playerState, matrixId: nextMatrixId };
     }
 
     let zoneChanged = false;
@@ -627,9 +637,10 @@ export class SecondScreenUI {
         this.currentZoneInfo.headerId !== zoneInfo.headerId;
       this.currentZoneInfo = zoneInfo;
 
-      // Show "Return to Overworld" button if inside an interior/non-zero matrix
       const inInterior = (zoneInfo.matrixId ?? 0) !== 0;
       this.elReturnOverworld?.classList.toggle('hidden', !inInterior);
+      if (this.elLocationName) this.elLocationName.textContent = zoneInfo.locationName || 'Teselia';
+      if (this.elLocationScope) this.elLocationScope.textContent = inInterior ? 'Interior' : 'Exterior';
 
       if (zoneChanged) {
         this._renderZoneTab(zoneInfo);
@@ -643,6 +654,11 @@ export class SecondScreenUI {
 
   syncSettings(settings, noclip = false) {
     if (!settings) return;
+    const seasonNames = { spring: 'Primavera', summer: 'Verano', autumn: 'Otoño', winter: 'Invierno' };
+    this.seasonLabel = seasonNames[settings.season] || 'Primavera';
+    if (this.elClockSeason && this.story) {
+      this.elClockSeason.textContent = this.story.getClockString(this.seasonLabel);
+    }
 
     const setSeg = (container, value) => {
       if (!container || value === undefined) return;
@@ -651,77 +667,62 @@ export class SecondScreenUI {
       }
     };
 
-    setSeg(this.elCtrlVisualStyle, settings.visualStyle);
     setSeg(this.elCtrlTod, settings.timeOfDay);
     setSeg(this.elCtrlSeason, settings.season);
     setSeg(this.elCtrlCamera, settings.cameraMode);
 
     if (this.elCtrlZoom && typeof settings.cameraZoom === 'number') {
       this.elCtrlZoom.value = String(settings.cameraZoom);
-      if (this.elCtrlZoomVal) {
-        this.elCtrlZoomVal.textContent = `${settings.cameraZoom.toFixed(2)}x`;
-      }
+      if (this.elCtrlZoomVal) this.elCtrlZoomVal.textContent = `${settings.cameraZoom.toFixed(2)}x`;
     }
 
-    if (this.elOptCharacters3D && settings.characters3D !== undefined) {
-      this.elOptCharacters3D.checked = Boolean(settings.characters3D);
-    }
-    if (this.elOptBloom && settings.enableBloom !== undefined) {
-      this.elOptBloom.checked = Boolean(settings.enableBloom);
-    }
-    if (this.elOptTiltShift && settings.enableTiltShift !== undefined) {
-      this.elOptTiltShift.checked = Boolean(settings.enableTiltShift);
-    }
-    if (this.elOptBuildings && settings.showBuildings !== undefined) {
-      this.elOptBuildings.checked = Boolean(settings.showBuildings);
-    }
-    if (this.elOptShadows && settings.enableShadows !== undefined) {
-      this.elOptShadows.checked = Boolean(settings.enableShadows);
-    }
-    if (this.elOptWater && settings.animatedWater !== undefined) {
-      this.elOptWater.checked = Boolean(settings.animatedWater);
-    }
-    if (this.elOptFog && settings.enableFog !== undefined) {
-      this.elOptFog.checked = Boolean(settings.enableFog);
-    }
-    if (this.elOptCollisions && settings.showCollisionOverlay !== undefined) {
-      this.elOptCollisions.checked = Boolean(settings.showCollisionOverlay);
-    }
-    if (this.elOptNoclip) {
-      this.elOptNoclip.checked = Boolean(noclip);
-    }
+    if (this.elOptBuildings && settings.showBuildings !== undefined) this.elOptBuildings.checked = Boolean(settings.showBuildings);
+    if (this.elOptWater && settings.animatedWater !== undefined) this.elOptWater.checked = Boolean(settings.animatedWater);
+    if (this.elOptFog && settings.enableFog !== undefined) this.elOptFog.checked = Boolean(settings.enableFog);
+    if (this.elOptCollisions && settings.showCollisionOverlay !== undefined) this.elOptCollisions.checked = Boolean(settings.showCollisionOverlay);
+    if (this.elOptNoclip) this.elOptNoclip.checked = Boolean(noclip);
   }
 
   setTeamData(sampleData) {
-    if (!this.elTeamGrid) return;
+    // Keep backwards compatibility; prefer StoryManager party if available
+    if (this.story && this.story.getParty().length) {
+      this._renderTeamSubview();
+      return;
+    }
     const list = Array.isArray(sampleData)
       ? sampleData
       : sampleData?.party || sampleData?.team || sampleData?.pokemon || [];
+    this._renderPartyList(list);
+  }
 
-    if (this.elTeamCount) {
-      this.elTeamCount.textContent = `${list.length} / 6`;
-    }
+  _renderTeamSubview() {
+    const list = this.story ? this.story.getParty() : [];
+    this._renderPartyList(list);
+  }
+
+  _renderPartyList(list) {
+    if (!this.elTeamGrid) return;
+    if (this.elTeamCount) this.elTeamCount.textContent = `${list.length} / 6`;
 
     if (!list.length) {
-      this.elTeamGrid.innerHTML = '<div class="empty-state">No hay Pokémon de muestra disponibles.</div>';
+      this.elTeamGrid.innerHTML = '<div class="empty-state">Aún no tienes Pokémon en tu equipo.</div>';
       return;
     }
 
     const frag = document.createDocumentFragment();
-    for (const mon of list) {
-      const id = mon.species_id ?? mon.id ?? mon.national_id ?? 1;
-      const name = mon.name || mon.species_name || `Pokémon #${id}`;
+    list.forEach((mon, idx) => {
+      const id = mon.species_id ?? mon.id ?? 498;
+      const name = mon.name || `Pokémon #${id}`;
       const level = mon.level ?? 5;
-      const maxHp = mon.max_hp ?? mon.stats?.hp ?? mon.hp ?? 20;
-      const curHp = mon.current_hp ?? mon.cur_hp ?? mon.hp ?? maxHp;
+      const maxHp = mon.max_hp ?? mon.stats?.hp ?? 20;
+      const curHp = mon.hp ?? maxHp;
       const hpPct = Math.max(0, Math.min(100, Math.round((curHp / Math.max(1, maxHp)) * 100)));
-      const spriteUrl = mon.sprite_url || mon.sprite || `/api/sprites/${id}/image.png`;
-      const types = Array.isArray(mon.types)
-        ? mon.types
-        : [mon.type1, mon.type2].filter(Boolean);
+      const hpClass = hpPct <= 20 ? 'hp-low' : hpPct <= 50 ? 'hp-mid' : 'hp-high';
+      const spriteUrl = mon.sprite_front_url || `/api/sprites/${id}/image.png?view=front&scale=2`;
+      const types = Array.isArray(mon.types) ? mon.types : [];
 
       const card = document.createElement('div');
-      card.className = 'pokemon-card';
+      card.className = `pokemon-card${idx === 0 ? ' is-lead' : ''}`;
 
       const typesHtml = types
         .map((t) => {
@@ -741,27 +742,171 @@ export class SecondScreenUI {
             <span class="pokemon-level mono">Nv. ${escapeHtml(level)}</span>
           </div>
           <div class="pokemon-types">${typesHtml}</div>
-          <div class="hp-bar-wrap">
-            <div class="hp-bar-track">
-              <div class="hp-bar-fill" style="width:${hpPct}%"></div>
-            </div>
-            <div class="hp-text mono">
-              <span>PS</span>
-              <span>${curHp} / ${maxHp}</span>
-            </div>
+          <div class="hp-bar-track">
+            <div class="hp-bar-fill ${hpClass}" style="width:${hpPct}%"></div>
+          </div>
+          <div class="hp-text mono">
+            <span>PS ${curHp} / ${maxHp}</span>
+            <span>${escapeHtml(mon.nature || 'Audaz')}</span>
+          </div>
+          <div class="pokemon-card-actions">
+            ${idx > 0 ? '<button type="button" class="mini-btn btn-make-lead">Hacer líder</button>' : '<span class="mini-btn">Líder</span>'}
+            ${curHp < maxHp ? '<button type="button" class="mini-btn btn-heal-mon">Usar Poción</button>' : ''}
           </div>
         </div>
       `;
+
+      card.querySelector('.btn-make-lead')?.addEventListener('click', () => {
+        this.story?.swapPartyLead(idx);
+        this.callbacks.onPartyUpdated?.();
+        this._renderTeamSubview();
+      });
+
+      card.querySelector('.btn-heal-mon')?.addEventListener('click', () => {
+        const res = this.story?.useItemOnParty('potion', idx);
+        if (res?.message) this.callbacks.onToast?.(res.message);
+        this.callbacks.onPartyUpdated?.();
+        this._renderTeamSubview();
+      });
+
       frag.appendChild(card);
-    }
+    });
 
     this.elTeamGrid.innerHTML = '';
     this.elTeamGrid.appendChild(frag);
   }
 
+  _renderBagSubview() {
+    if (!this.elBagGrid || !this.story) return;
+    const bag = this.story.getState().bag || {};
+    const items = [
+      { key: 'pokeball', name: 'Poké Ball', desc: 'Para atrapar Pokémon salvajes en combate.', qty: bag.pokeball || 0, usable: false },
+      { key: 'potion', name: 'Poción', desc: 'Restaura 20 PS a un Pokémon herido.', qty: bag.potion || 0, usable: true },
+      { key: 'superPotion', name: 'Superpoción', desc: 'Restaura 50 PS a un Pokémon herido.', qty: bag.superPotion || 0, usable: true },
+      { key: 'pokedex', name: 'Pokédex', desc: 'Enciclopedia electrónica de Teselia.', qty: bag.pokedex ? 1 : 0, keyItem: true },
+      { key: 'runningShoes', name: 'Deportivas', desc: 'Mantén Shift para correr más rápido.', qty: 1, keyItem: true },
+      { key: 'townMap', name: 'Mapa de Teselia', desc: 'Permite consultar zonas y hacer Viaje Rápido.', qty: 1, keyItem: true },
+    ];
+
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      if (item.keyItem && !item.qty) continue;
+      const card = document.createElement('div');
+      card.className = 'bag-item-card';
+      card.innerHTML = `
+        <div class="bag-item-info">
+          <span class="bag-item-title">${escapeHtml(item.name)}</span>
+          <span class="bag-item-desc">${escapeHtml(item.desc)}</span>
+        </div>
+        <div class="bag-item-right">
+          <span class="bag-qty-pill mono">${item.keyItem ? 'Clave' : `x${item.qty}`}</span>
+          ${item.usable && item.qty > 0 ? '<button type="button" class="mini-btn btn-use-bag">Usar</button>' : ''}
+        </div>
+      `;
+      card.querySelector('.btn-use-bag')?.addEventListener('click', () => {
+        const party = this.story.getParty();
+        const hurtIdx = party.findIndex((m) => m.hp < m.max_hp);
+        const targetIdx = hurtIdx >= 0 ? hurtIdx : 0;
+        const res = this.story.useItemOnParty(item.key, targetIdx);
+        if (res?.message) this.callbacks.onToast?.(res.message);
+        this.callbacks.onPartyUpdated?.();
+        this._renderBagSubview();
+      });
+      frag.appendChild(card);
+    }
+    this.elBagGrid.innerHTML = '';
+    this.elBagGrid.appendChild(frag);
+  }
+
+  _renderTrainerSubview() {
+    if (!this.elTrainerWrap || !this.story) return;
+    const st = this.story.getState();
+    const dex = this.story.getPokedexCounts();
+
+    const chapters = [
+      { label: 'Elegir tu Pokémon inicial en Pueblo Arcilla', done: Boolean(st.flags.receivedStarter) },
+      { label: 'Despedirte de Mamá y curar tu equipo', done: Boolean(st.flags.talkedMom) },
+      { label: 'Visitar el Laboratorio de la Prof.ª Encina', done: Boolean(st.flags.visitedLab) },
+      { label: 'Cruzar la Ruta 1 y atrapar Pokémon salvajes', done: st.chapter >= 2 && dex.caught >= 2 },
+      { label: 'Conocer a N en Pueblo Terracota', done: Boolean(st.flags.metN || st.flags.beatN) },
+      { label: 'Curar tu equipo en un Centro Pokémon', done: Boolean(st.flags.healedAtCenter) },
+    ];
+
+    this.elTrainerWrap.innerHTML = `
+      <div class="trainer-profile-card">
+        <div class="trainer-head">
+          <div class="trainer-avatar">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path>
+              <circle cx="12" cy="7" r="4"></circle>
+            </svg>
+          </div>
+          <div>
+            <div class="trainer-name">${escapeHtml(st.playerName || 'Lucho')}</div>
+            <div class="trainer-sub">Entrenador de Teselia</div>
+          </div>
+        </div>
+        <div class="trainer-stats-list">
+          <div class="trainer-stat-row"><span>Dinero</span><span class="mono">$${st.money ?? 3000}</span></div>
+          <div class="trainer-stat-row"><span>Medallas</span><span class="mono">${st.badges ?? 0} / 8</span></div>
+          <div class="trainer-stat-row"><span>Pokédex</span><span class="mono">${dex.caught} atrapados</span></div>
+          <div class="trainer-stat-row"><span>Tiempo de juego</span><span class="mono">${this.story.formatPlayTime()}</span></div>
+          <div class="trainer-stat-row"><span>Capítulo</span><span class="mono">${st.chapter + 1} / 5</span></div>
+        </div>
+      </div>
+      <div class="trainer-story-card">
+        <div class="section-heading"><span>Objetivo Actual</span></div>
+        <div class="pm-objective-text" style="white-space:normal;">${escapeHtml(this.story.getObjective())}</div>
+        <div class="section-heading" style="margin-top:6px;"><span>Progreso de la Historia</span></div>
+        <div class="story-steps">
+          ${chapters
+            .map(
+              (c) => `
+            <div class="story-step-row${c.done ? ' done' : ''}">
+              <span class="story-dot"></span>
+              <span>${escapeHtml(c.label)}</span>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  _renderPokedexSubview() {
+    if (!this.elPokedexGrid || !this.story) return;
+    const { seen, caught, entries } = this.story.getPokedexCounts();
+    if (this.elPokedexCount) {
+      this.elPokedexCount.textContent = `Vistos: ${seen} · Atrapados: ${caught}`;
+    }
+
+    if (!entries.length) {
+      this.elPokedexGrid.innerHTML = '<div class="empty-state">Aún no has avistado ningún Pokémon.</div>';
+      return;
+    }
+
+    this.elPokedexGrid.innerHTML = entries
+      .map((e) => {
+        const typesHtml = (e.types || [])
+          .map((t) => `<span class="type-badge" style="background:${TYPE_COLORS[normalizeStr(t)] || '#475569'}">${escapeHtml(t)}</span>`)
+          .join('');
+        return `
+          <div class="dex-card">
+            <img src="/api/sprites/${e.species_id}/image.png?view=front&scale=2" alt="${escapeHtml(e.name)}" loading="lazy">
+            <div class="dex-info">
+              <span class="dex-num mono">#${String(e.species_id).padStart(3, '0')}</span>
+              <span class="dex-name">${escapeHtml(e.name)}</span>
+              <div class="pokemon-types">${typesHtml}</div>
+              <span class="dex-status">${e.caught ? 'Atrapado' : 'Avistado'}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
   _renderZoneTab(zoneInfo) {
     if (!zoneInfo) return;
-
     const warps = zoneInfo.warps || [];
     const npcs = zoneInfo.npcs || [];
     const buildings = zoneInfo.buildings || [];
@@ -773,7 +918,7 @@ export class SecondScreenUI {
         { k: 'Matriz', v: `Matrix ${zoneInfo.matrixId ?? 0}` },
         { k: 'Celda', v: `(${zoneInfo.mx ?? 0}, ${zoneInfo.my ?? 0})` },
         { k: 'Header ID', v: zoneInfo.headerId !== null && zoneInfo.headerId !== undefined ? `#${zoneInfo.headerId}` : 'N/A' },
-        { k: 'Edificios 3D', v: `${buildings.length}` },
+        { k: 'Edificios', v: `${buildings.length}` },
         { k: 'Warps', v: `${warps.length}` },
         { k: 'NPCs', v: `${npcs.length}` },
       ];
@@ -788,7 +933,6 @@ export class SecondScreenUI {
         .join('');
     }
 
-    // Warps list
     if (this.elWarpsCount) this.elWarpsCount.textContent = String(warps.length);
     if (this.elWarpsList) {
       if (!warps.length) {
@@ -827,7 +971,6 @@ export class SecondScreenUI {
       }
     }
 
-    // NPCs list
     if (this.elNpcsCount) this.elNpcsCount.textContent = String(npcs.length);
     if (this.elNpcsList) {
       if (!npcs.length) {
@@ -839,12 +982,11 @@ export class SecondScreenUI {
           const ny = npc.local_y ?? npc.y ?? npc.z ?? npc.tile_y ?? '?';
           const spriteId = npc.sprite_id ?? npc.overworld_id ?? npc.gfx_id ?? '?';
           const facing = npc.facing ?? npc.direction ?? 'south';
-
           const row = document.createElement('div');
           row.className = 'entity-row';
           row.innerHTML = `
             <div class="entity-main">
-              <span class="entity-title">NPC #${npc.id ?? idx + 1} · Sprite ${escapeHtml(spriteId)}</span>
+              <span class="entity-title">Personaje #${npc.id ?? idx + 1} · Sprite ${escapeHtml(spriteId)}</span>
               <span class="entity-sub mono">Tile (${nx}, ${ny}) · Dir: ${escapeHtml(facing)}</span>
             </div>
           `;
@@ -863,7 +1005,6 @@ export class SecondScreenUI {
     const w = this.elMapCanvas.width;
     const h = this.elMapCanvas.height;
 
-    // Background water/ocean
     ctx.fillStyle = '#091526';
     ctx.fillRect(0, 0, w, h);
 
@@ -881,7 +1022,6 @@ export class SecondScreenUI {
           continue;
         }
 
-        // Render 8x8 64-char chunk_preview string (from core/maps.py) if available
         const preview = previews[String(cell.chunkId)] ?? previews[cell.chunkId];
         if (typeof preview === 'string' && preview.length === 64) {
           const sub = cs / 8;
@@ -895,27 +1035,20 @@ export class SecondScreenUI {
         } else {
           const lname = normalizeStr(cell.name);
           let fill = '#1e5b4c';
-          if (lname.includes('ciudad') || lname.includes('pueblo') || lname.includes('city') || lname.includes('town')) {
-            fill = '#b45309';
-          } else if (lname.includes('ruta') || lname.includes('route')) {
-            fill = '#15803d';
-          } else if (lname.includes('puente') || lname.includes('bridge')) {
-            fill = '#0369a1';
-          } else if (lname.includes('cueva') || lname.includes('monte') || lname.includes('torre')) {
-            fill = '#6d28d9';
-          }
+          if (lname.includes('ciudad') || lname.includes('pueblo')) fill = '#b45309';
+          else if (lname.includes('ruta')) fill = '#15803d';
+          else if (lname.includes('puente')) fill = '#0369a1';
+          else if (lname.includes('cueva') || lname.includes('monte') || lname.includes('torre')) fill = '#6d28d9';
           ctx.fillStyle = fill;
           ctx.fillRect(px + 1, py + 1, cs - 2, cs - 2);
         }
 
-        // Subtle cell border
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
         ctx.lineWidth = 0.5;
         ctx.strokeRect(px + 0.5, py + 0.5, cs - 1, cs - 1);
       }
     }
 
-    // Draw region labels (for towns/cities & multi-cell landmarks)
     const labels = this.worldData?.region_labels || [];
     if (labels.length) {
       ctx.font = '600 8.5px "Segoe UI", sans-serif';
@@ -924,7 +1057,6 @@ export class SecondScreenUI {
       for (const lbl of labels) {
         const name = lbl.location_name || lbl.name || lbl.label;
         if (!name) continue;
-        // Prioritize cities/towns/important landmarks so map stays clean and legible
         const cat = normalizeStr(lbl.category || '');
         const lname = normalizeStr(name);
         const isMajor =
@@ -946,7 +1078,6 @@ export class SecondScreenUI {
       }
     }
 
-    // Hover highlight
     if (this.hoverCell) {
       const hx = this.hoverCell.mx * cs;
       const hy = this.hoverCell.my * cs;
@@ -955,7 +1086,6 @@ export class SecondScreenUI {
       ctx.strokeRect(hx + 1, hy + 1, cs - 2, cs - 2);
     }
 
-    // Player live marker (on Matrix 0)
     if ((this.playerState.matrixId ?? 0) === 0) {
       const fracX = (this.playerState.tileX ?? 16) / 32;
       const fracY = (this.playerState.tileY ?? 16) / 32;
@@ -983,9 +1113,10 @@ export class SecondScreenUI {
     const scaleY = this.elMapCanvas.height / rect.height;
     const cx = (e.clientX - rect.left) * scaleX;
     const cy = (e.clientY - rect.top) * scaleY;
-    const mx = Math.floor(cx / this.cellSize);
-    const my = Math.floor(cy / this.cellSize);
-    return { mx, my };
+    return {
+      mx: Math.floor(cx / this.cellSize),
+      my: Math.floor(cy / this.cellSize),
+    };
   }
 
   _onMapMouseMove(e) {

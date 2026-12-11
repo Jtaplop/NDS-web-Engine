@@ -1,31 +1,24 @@
 /**
- * MaterialFactory — Centralized Ref-Counted Texture & Diorama Material Manager
+ * MaterialFactory — Authentic Native Pixel-Art Pokémon Black/White Material & Texture Manager
  *
  * Responsibilities:
- * - Reference-counted texture cache shared across chunks & buildings (diffuse, normal, emissive)
- * - Graceful Sprint 2A contract support: tex.hd_url, tex.normal_url, tex.emissive_url,
- *   tex.has_emissive, tex.is_foliage_tex, batch.is_foliage, batch.foliage_center
- * - Shader patching via dioramaShaders.js (matte terrain micro-grain, fluffy foliage, stylized water)
- * - Dynamic night/sunset/cave emissive glow animation for selective HDR Bloom (>1.15)
- * - Single per-frame shared uniform update (uTime, uSunDir, uSkyColor, uSeasonTint, uNightFactor)
+ * - Reference-counted texture cache shared across chunks & buildings
+ * - Loads ORIGINAL ROM pixel-art textures (tex.url) with THREE.NearestFilter & generateMipmaps = false
+ * - Clean MeshLambertMaterial (vertexColors: true, DoubleSide, alphaTest: 0.1, zero plastic specular)
+ * - Subtle animated UV scroll ONLY for water textures (pure pixel-art water movement)
+ * - Gentle night/cave window emissive glow & authentic Gen 5 season tinting
  */
 
 import * as THREE from '../../vendor/three-diorama.js';
-import {
-  patchTerrainMaterial,
-  patchFoliageMaterial,
-  patchWaterMaterial,
-} from './shaders/dioramaShaders.js';
 
 const WATER_REGEX = /(water|mizu|umi|river|sea|lake|pond|nami|kawa|ike|suimen|pool|wave|wtr)/i;
 const KAGE_REGEX = /(kage|shadow)/i;
-const FOLIAGE_REGEX = /(tree|leaf|leaves|ha_|kusa|bush|foliage|canopy|mori|wood_l|hana|flower|shrub|ivy)/i;
 
 export const SEASON_TINTS = {
-  spring: [1.01, 1.02, 1.00],
-  summer: [1.04, 1.02, 0.96],
-  autumn: [1.08, 0.95, 0.84],
-  winter: [0.92, 0.98, 1.08],
+  spring: [1.00, 1.01, 1.00],
+  summer: [1.03, 1.01, 0.96],
+  autumn: [1.06, 0.95, 0.85],
+  winter: [0.93, 0.98, 1.06],
 };
 
 function createNeutralPlaceholderCanvas() {
@@ -43,27 +36,27 @@ export class MaterialFactory {
    * @param {number} maxAniso
    * @param {object} [initialSettings]
    */
-  constructor(maxAniso = 4, initialSettings = {}) {
+  constructor(maxAniso = 1, initialSettings = {}) {
     this.maxAniso = Math.max(1, Math.min(4, maxAniso || 1));
     this.settings = {
-      visualStyle: initialSettings.visualStyle || 'natural',
-      pixelFilter: initialSettings.pixelFilter || 'sharp',
+      visualStyle: initialSettings.visualStyle || 'native',
+      pixelFilter: initialSettings.pixelFilter || 'nearest',
       season: initialSettings.season || 'spring',
       animatedWater: initialSettings.animatedWater !== false,
     };
 
-    // Shared uniforms referenced by all patched shaders & GrassInstancer
+    // Shared uniforms kept for backwards compatibility with optional subsystems
     this.sharedUniforms = {
       uTime: { value: 0.0 },
       uSunDir: { value: new THREE.Vector3(0.42, 0.80, 0.43).normalize() },
       uSunColor: { value: new THREE.Color(0xfff7e8) },
       uSkyColor: { value: new THREE.Color(0x8ec5fc) },
-      uSeasonTint: { value: new THREE.Vector3(1.01, 1.02, 1.0) },
+      uSeasonTint: { value: new THREE.Vector3(1.0, 1.01, 1.0) },
       uNightFactor: { value: 0.0 },
-      uMicroGrainStrength: { value: this.settings.visualStyle === 'classic' ? 0.0 : 1.0 },
-      uFoliageWindStrength: { value: this.settings.visualStyle === 'classic' ? 0.0 : 1.0 },
+      uMicroGrainStrength: { value: 0.0 },
+      uFoliageWindStrength: { value: 0.0 },
       uAnimatedWater: { value: this.settings.animatedWater ? 1.0 : 0.0 },
-      uGrassWindStrength: { value: this.settings.visualStyle === 'classic' ? 0.0 : 1.0 },
+      uGrassWindStrength: { value: 0.0 },
       uPlayerPos: { value: new THREE.Vector3(0, -9999, 0) },
     };
 
@@ -72,14 +65,17 @@ export class MaterialFactory {
 
     // Ref-counted texture cache: key -> record
     this._textureCache = new Map();
-    // Active entries for season / style updates
+    // Active entries for season / filter updates
     this._activeEntries = new Set();
     // Tracked emissive materials for O(E) night-glow updates
     this._emissiveMaterials = new Set();
 
-    // Neutral placeholder while async images decode
+    // Crisp placeholder while async images decode
     this._placeholderTex = new THREE.CanvasTexture(createNeutralPlaceholderCanvas());
     this._placeholderTex.colorSpace = THREE.SRGBColorSpace;
+    this._placeholderTex.magFilter = THREE.NearestFilter;
+    this._placeholderTex.minFilter = THREE.NearestFilter;
+    this._placeholderTex.generateMipmaps = false;
     this._placeholderTex.needsUpdate = true;
 
     // Scratch canvas for alpha cutout vs translucent classification
@@ -92,7 +88,6 @@ export class MaterialFactory {
   // -------------------------------------------------------------------------
 
   setSettings(opts = {}) {
-    const prevStyle = this.settings.visualStyle;
     const prevFilter = this.settings.pixelFilter;
     const prevSeason = this.settings.season;
 
@@ -101,13 +96,9 @@ export class MaterialFactory {
     if (opts.season !== undefined) this.settings.season = opts.season;
     if (opts.animatedWater !== undefined) this.settings.animatedWater = Boolean(opts.animatedWater);
 
-    const isClassic = this.settings.visualStyle === 'classic';
-    this.sharedUniforms.uMicroGrainStrength.value = isClassic ? 0.0 : 1.0;
-    this.sharedUniforms.uFoliageWindStrength.value = isClassic ? 0.0 : 1.0;
-    this.sharedUniforms.uGrassWindStrength.value = isClassic ? 0.0 : 1.0;
     this.sharedUniforms.uAnimatedWater.value = this.settings.animatedWater ? 1.0 : 0.0;
 
-    if (prevFilter !== this.settings.pixelFilter || prevStyle !== this.settings.visualStyle) {
+    if (prevFilter !== this.settings.pixelFilter) {
       this._refreshAllTextureFilters();
     }
     if (prevSeason !== this.settings.season) {
@@ -115,33 +106,19 @@ export class MaterialFactory {
     }
   }
 
-  _applyTextureFilter(texture, role = 'diffuse') {
-    if (role === 'normal') {
-      texture.magFilter = THREE.LinearFilter;
-      texture.minFilter = THREE.LinearMipmapLinearFilter;
-      texture.needsUpdate = true;
-      return;
-    }
-
-    const mode = this.settings.visualStyle === 'classic' ? 'nearest' : this.settings.pixelFilter;
-    if (mode === 'linear') {
-      texture.magFilter = THREE.LinearFilter;
-      texture.minFilter = THREE.LinearMipmapLinearFilter;
-    } else if (mode === 'nearest') {
-      texture.magFilter = THREE.NearestFilter;
-      texture.minFilter = THREE.NearestFilter;
-    } else {
-      // 'sharp': crisp pixel-art magnification + mipmapped anisotropic distance filtering
-      texture.magFilter = THREE.NearestFilter;
-      texture.minFilter = THREE.LinearMipmapLinearFilter;
-    }
+  _applyTextureFilter(texture) {
+    // Crisp native pixel-art filtering on all map & building textures
+    texture.magFilter = THREE.NearestFilter;
+    texture.minFilter = THREE.NearestFilter;
+    texture.generateMipmaps = false;
+    texture.anisotropy = 1;
     texture.needsUpdate = true;
   }
 
   _refreshAllTextureFilters() {
     for (const rec of this._textureCache.values()) {
       if (rec.ready && rec.texture) {
-        this._applyTextureFilter(rec.texture, rec.role);
+        this._applyTextureFilter(rec.texture);
       }
     }
   }
@@ -189,7 +166,7 @@ export class MaterialFactory {
   }
 
   // -------------------------------------------------------------------------
-  // Ref-Counted Texture Cache (Diffuse / Normal / Emissive)
+  // Ref-Counted Texture Cache (Original Pixel-Art Diffuse & Optional Emissive)
   // -------------------------------------------------------------------------
 
   _buildTexCacheKey(url, role, texMeta, isWater) {
@@ -209,7 +186,7 @@ export class MaterialFactory {
         entry.material.transparent = true;
         entry.material.depthWrite = false;
         entry.material.alphaTest = 0.01;
-        entry.material.opacity = entry.isKage ? entry.baseOpacity * 0.45 : entry.baseOpacity;
+        entry.material.opacity = entry.isKage ? entry.baseOpacity * 0.48 : entry.baseOpacity;
         for (const mesh of entry.meshes) {
           mesh.castShadow = false;
           mesh.renderOrder = 2;
@@ -217,23 +194,15 @@ export class MaterialFactory {
         }
       }
       entry.material.needsUpdate = true;
-    } else if (record.role === 'normal') {
-      entry.material.normalMap = record.texture;
-      entry.material.normalScale.set(0.35, 0.35);
-      entry.material.needsUpdate = true;
     } else if (record.role === 'emissive') {
       entry.material.emissiveMap = record.texture;
-      entry.material.emissive.setHex(0xffffff);
+      entry.material.emissive.setHex(0xffe7b8);
       entry.material.emissiveIntensity = this._currentEmissiveIntensity;
       this._emissiveMaterials.add(entry.material);
       entry.material.needsUpdate = true;
     }
   }
 
-  /**
-   * Acquire a reference-counted texture by URL and role ('diffuse' | 'normal' | 'emissive').
-   * Supports graceful fallbackUrl if primary URL (e.g. hd_url) fails to load.
-   */
   acquireTexture(url, options = {}) {
     if (!url) return null;
     const {
@@ -284,7 +253,7 @@ export class MaterialFactory {
         if (this._textureCache.get(key) !== record) return;
         const alphaMode = role === 'diffuse' ? this._classifyImageAlpha(img) : 'cutout';
         const texture = new THREE.Texture(img);
-        texture.colorSpace = role === 'normal' ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+        texture.colorSpace = THREE.SRGBColorSpace;
         texture.flipY = false;
         texture.wrapS = texMeta?.repeat_s
           ? (texMeta.flip_s ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping)
@@ -292,9 +261,7 @@ export class MaterialFactory {
         texture.wrapT = texMeta?.repeat_t
           ? (texMeta.flip_t ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping)
           : THREE.ClampToEdgeWrapping;
-        texture.anisotropy = this.maxAniso;
-        texture.generateMipmaps = true;
-        this._applyTextureFilter(texture, role);
+        this._applyTextureFilter(texture);
 
         record.texture = texture;
         record.alphaMode = alphaMode;
@@ -318,9 +285,6 @@ export class MaterialFactory {
     return key;
   }
 
-  /**
-   * Release one reference to a cached texture, disposing GPU memory when refCount reaches 0.
-   */
   releaseTexture(key, entry = null) {
     if (!key) return;
     const rec = this._textureCache.get(key);
@@ -341,7 +305,7 @@ export class MaterialFactory {
   // -------------------------------------------------------------------------
 
   /**
-   * Build a configured diorama MeshStandardMaterial & entry descriptor for a mesh3d batch.
+   * Build a clean native pixel-art MeshLambertMaterial & entry descriptor for a mesh3d batch.
    */
   createBatchEntry(batch, texMeta, options = {}) {
     const isInterior = Boolean(options.isInterior);
@@ -351,45 +315,25 @@ export class MaterialFactory {
     const fullMatName = `${matName} ${texMeta?.name || ''}`;
     const isWater = WATER_REGEX.test(fullMatName);
     const isKage = KAGE_REGEX.test(fullMatName);
-    const isFoliage = Boolean(
-      batch.is_foliage ||
-      texMeta?.is_foliage_tex ||
-      (!isWater && !isKage && FOLIAGE_REGEX.test(fullMatName))
-    );
-    const foliageCenter =
-      Array.isArray(batch.foliage_center) && batch.foliage_center.length === 3
-        ? batch.foliage_center
-        : [0, 0, 0];
 
     const rawAlpha = batch.alpha !== undefined ? batch.alpha : 31;
     const alphaNorm = rawAlpha > 1 ? Math.min(1.0, rawAlpha / 31.0) : rawAlpha;
     const isTranslucent = alphaNorm > 0.02 && alphaNorm < 0.96;
     const alpha = alphaNorm <= 0.02 ? 1.0 : alphaNorm;
 
-    const material = new THREE.MeshStandardMaterial({
+    const material = new THREE.MeshLambertMaterial({
       map: null,
-      roughness: isWater ? 0.24 : (isFoliage ? 0.82 : 0.86),
-      metalness: isWater ? 0.06 : 0.0,
       vertexColors: true,
       side: THREE.DoubleSide,
       transparent: isTranslucent,
       opacity: alpha,
-      alphaTest: isTranslucent ? 0.01 : 0.5,
+      alphaTest: isTranslucent ? 0.01 : 0.1,
       depthWrite: !isTranslucent,
     });
 
     if (!isInterior) {
       const sTint = SEASON_TINTS[season] || SEASON_TINTS.spring;
       material.color.setRGB(sTint[0], sTint[1], sTint[2], THREE.SRGBColorSpace);
-    }
-
-    // Apply stylized diorama shader hook by surface class
-    if (isWater) {
-      patchWaterMaterial(material, this.sharedUniforms);
-    } else if (isFoliage) {
-      patchFoliageMaterial(material, this.sharedUniforms, foliageCenter);
-    } else if (!isKage) {
-      patchTerrainMaterial(material, this.sharedUniforms);
     }
 
     const entry = {
@@ -400,7 +344,6 @@ export class MaterialFactory {
       emissiveTexKey: null,
       isWater,
       isKage,
-      isFoliage,
       baseOpacity: alpha,
       isTranslucent,
       isInterior,
@@ -408,29 +351,18 @@ export class MaterialFactory {
       triangleCount: Math.floor((batch.indices?.length || 0) / 3),
     };
 
-    if (texMeta && (texMeta.hd_url || texMeta.url)) {
-      const useNaturalHD = this.settings.visualStyle === 'natural';
-      const diffuseUrl = useNaturalHD ? (texMeta.hd_url || texMeta.url) : texMeta.url;
-      const fallbackUrl = diffuseUrl !== texMeta.url ? texMeta.url : null;
-
+    // Always load ORIGINAL pixel-art texture (texMeta.url), never bilateral-blurred hd_url or Sobel normal_url
+    const diffuseUrl = texMeta?.url || texMeta?.hd_url || null;
+    if (diffuseUrl) {
       entry.texKey = this.acquireTexture(diffuseUrl, {
         role: 'diffuse',
         texMeta,
         isWater,
-        fallbackUrl,
+        fallbackUrl: null,
         entry,
       });
 
-      if (useNaturalHD && texMeta.normal_url && !isWater && !isKage) {
-        entry.normalTexKey = this.acquireTexture(texMeta.normal_url, {
-          role: 'normal',
-          texMeta,
-          isWater: false,
-          entry,
-        });
-      }
-
-      if (texMeta.has_emissive && texMeta.emissive_url) {
+      if (texMeta?.has_emissive && texMeta?.emissive_url) {
         entry.emissiveTexKey = this.acquireTexture(texMeta.emissive_url, {
           role: 'emissive',
           texMeta,
@@ -444,9 +376,6 @@ export class MaterialFactory {
     return entry;
   }
 
-  /**
-   * Release a batch entry's material and all associated texture references.
-   */
   releaseBatchEntry(entry) {
     if (!entry) return;
     this._activeEntries.delete(entry);
@@ -460,29 +389,18 @@ export class MaterialFactory {
   }
 
   // -------------------------------------------------------------------------
-  // Per-Frame Uniform & Emissive Animation Update
+  // Per-Frame Water UV Scroll & Night Window Emissive Update
   // -------------------------------------------------------------------------
 
-  /**
-   * Update shared diorama uniforms, animated water UVs, and night/cave emissive glow.
-   *
-   * @param {number} dt
-   * @param {object} lightingState
-   * @param {string} season
-   */
   update(dt, lightingState = {}, season = this.settings.season) {
     this._elapsed += dt;
     this.sharedUniforms.uTime.value = this._elapsed;
 
-    const isClassic = (lightingState.visualStyle || this.settings.visualStyle) === 'classic';
     const animatedWater =
       lightingState.animatedWater !== undefined
         ? Boolean(lightingState.animatedWater)
         : this.settings.animatedWater;
 
-    this.sharedUniforms.uMicroGrainStrength.value = isClassic ? 0.0 : 1.0;
-    this.sharedUniforms.uFoliageWindStrength.value = isClassic ? 0.0 : 1.0;
-    this.sharedUniforms.uGrassWindStrength.value = isClassic ? 0.0 : 1.0;
     this.sharedUniforms.uAnimatedWater.value = animatedWater ? 1.0 : 0.0;
 
     if (lightingState.sunDir) {
@@ -500,7 +418,7 @@ export class MaterialFactory {
       : (SEASON_TINTS[season] || SEASON_TINTS.spring);
     this.sharedUniforms.uSeasonTint.value.set(sTint[0], sTint[1], sTint[2]);
 
-    // Compute night factor & target emissive intensity
+    // Gentle night/cave window emissive glow (non-HDR, crisp DS look)
     const tod = lightingState.timeOfDay || 'day';
     const starFactor = Number(lightingState.starFactor) || 0.0;
     const inInterior = Boolean(lightingState.inInterior);
@@ -509,30 +427,25 @@ export class MaterialFactory {
     let nightFactor = 0.0;
     let targetEmissive = 0.0;
 
-    if (isCave || inInterior) {
-      nightFactor = isCave ? 0.85 : 0.2;
-      targetEmissive = 1.9;
+    if (isCave) {
+      nightFactor = 0.85;
+      targetEmissive = 0.65;
+    } else if (inInterior) {
+      nightFactor = 0.15;
+      targetEmissive = 0.35;
     } else if (tod === 'night') {
       nightFactor = 1.0;
-      targetEmissive = 1.9;
+      targetEmissive = 0.85;
     } else if (tod === 'sunset') {
       nightFactor = 0.45;
-      targetEmissive = 1.1;
+      targetEmissive = 0.42;
     } else if (tod === 'auto') {
       nightFactor = starFactor;
-      targetEmissive = starFactor > 0.5 ? 1.9 : (starFactor > 0.05 ? 1.1 : 0.0);
-    } else {
-      nightFactor = 0.0;
-      targetEmissive = 0.0;
-    }
-
-    if (isClassic) {
-      targetEmissive *= 0.35;
+      targetEmissive = starFactor > 0.5 ? 0.85 : (starFactor > 0.05 ? 0.42 : 0.0);
     }
 
     this.sharedUniforms.uNightFactor.value = nightFactor;
 
-    // Smoothly approach target emissive intensity for HDR Bloom (>1.15)
     const blend = 1.0 - Math.exp(-Math.min(dt, 0.1) * 6.0);
     this._currentEmissiveIntensity += (targetEmissive - this._currentEmissiveIntensity) * blend;
 
@@ -540,12 +453,12 @@ export class MaterialFactory {
       mat.emissiveIntensity = this._currentEmissiveIntensity;
     }
 
-    // Gently scroll water diffuse texture UVs
+    // Subtle pixel-art UV scroll ONLY for water textures
     if (animatedWater) {
       for (const rec of this._textureCache.values()) {
         if (rec.isWater && rec.ready && rec.texture) {
-          rec.texture.offset.x = (this._elapsed * 0.065) % 1.0;
-          rec.texture.offset.y = (this._elapsed * 0.042) % 1.0;
+          rec.texture.offset.x = (this._elapsed * 0.055) % 1.0;
+          rec.texture.offset.y = (this._elapsed * 0.032) % 1.0;
         }
       }
     }

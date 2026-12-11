@@ -1499,7 +1499,7 @@ def apply_edge_chamfer_to_bmd(
 
 def parse_bmd0(
     data: bytes | bytearray | memoryview,
-    chamfer: bool = True,
+    chamfer: bool = False,
     skip_tex_names: set[str] | None = None,
 ) -> dict[str, Any]:
     """Parse an NDS BMD0 binary buffer into MDL0 models, material batches, and bounds."""

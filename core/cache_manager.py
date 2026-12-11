@@ -15,7 +15,7 @@ import zlib
 
 from .nds_rom import NDSRom
 
-CACHE_VERSION = "s2a_v1"
+CACHE_VERSION = "native_px_v1"
 _DEFAULT_CACHE_BASE = Path(__file__).resolve().parent.parent / ".cache"
 _UNSAFE_CHARS_RE = re.compile(r"[^A-Za-z0-9._-]+")
 

@@ -572,11 +572,39 @@ export class WorldStreamer {
     return loaded.filter(Boolean);
   }
 
+  _resolveCellTextureId(mx, my, cell, isInterior) {
+    if (cell && cell.texture_id != null) {
+      return cell.texture_id;
+    }
+    if (isInterior || this.activeMatrixId !== 0) {
+      return null;
+    }
+    const m0 = this.matrixCache.get(0) || this.activeMatrix;
+    if (!m0 || !m0.cellMap) return null;
+
+    let bestTexId = null;
+    let bestDistSq = Infinity;
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const neighbor = m0.cellMap.get(`${mx + dx},${my + dy}`);
+        if (neighbor && neighbor.texture_id != null) {
+          const distSq = dx * dx + dy * dy;
+          if (distSq < bestDistSq) {
+            bestDistSq = distSq;
+            bestTexId = neighbor.texture_id;
+          }
+        }
+      }
+    }
+    return bestTexId;
+  }
+
   async _ensureChunkLoaded(mx, my, cell, isInterior) {
     const matrixId = this.activeMatrixId;
     const key = `m${matrixId}_${mx}_${my}`;
     const chunkId = cell.chunk_id;
-    const textureId = cell.texture_id != null ? cell.texture_id : null;
+    const textureId = this._resolveCellTextureId(mx, my, cell, isInterior);
 
     if (this.activeChunks.has(key)) {
       return this.activeChunks.get(key);
@@ -594,6 +622,15 @@ export class WorldStreamer {
       isInterior,
       data: null,
       tileGrid: null,
+      getTile(tx, ty) {
+        if (!this.tileGrid) return null;
+        const w = (this.data && this.data.width) || GRID_SIZE;
+        const h = (this.data && this.data.height) || GRID_SIZE;
+        const ix = Math.floor(tx);
+        const iy = Math.floor(ty);
+        if (ix < 0 || ix >= w || iy < 0 || iy >= h) return null;
+        return this.tileGrid[iy * w + ix] || null;
+      },
       mesh3d: null,
       buildings: [],
       events: { warps: [], npcs: [], triggers: [] },

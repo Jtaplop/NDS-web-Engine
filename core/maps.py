@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections import Counter
+import math
 import struct
 from typing import Any
 
 from .bmd0 import apply_edge_chamfer_to_bmd, compute_batch_bounds_center, parse_bmd0
 from .btx0 import BTX0File
+from .cache_manager import DiskCacheManager
 from .gen5_text import TextFile
 from .narc import NARCArchive
 from .nds_rom import NDSRom
@@ -292,13 +294,17 @@ class MapsStore:
         self,
         rom: NDSRom,
         narc_cache: dict[str, NARCArchive] | None = None,
+        cache: DiskCacheManager | None = None,
     ) -> None:
         self.rom = rom
         self.narc_cache: dict[str, NARCArchive] = narc_cache if narc_cache is not None else {}
+        self.cache = cache
         self._loc_names_cache: tuple[bytes, list[str]] | None = None
         self._headers_cache: tuple[bytes, bytes, list[dict[str, Any]]] | None = None
         self._btx_cache: dict[int, tuple[bytes, BTX0File]] = {}
         self._foliage_candidate_models: set[int] = set()
+        self._m0_grid_cache: tuple[bytes, int, int, list[int | None], list[int | None]] | None = None
+        self._heightmap_cache: dict[int, list[float]] = {}
 
     def _get_narc(self, path: str) -> NARCArchive:
         norm = path.lstrip("/")
@@ -387,6 +393,93 @@ class MapsStore:
             header_ids = [None] * count
         return has_headers, width, height, chunk_ids, header_ids
 
+    def _get_matrix0_grid(self) -> tuple[int, int, list[int | None], list[int | None]]:
+        mats = self._get_narc(MATRICES_NARC)
+        raw0 = mats[0]
+        if self._m0_grid_cache is not None and self._m0_grid_cache[0] is raw0:
+            _, w0, h0, c0, hd0 = self._m0_grid_cache
+            return w0, h0, c0, hd0
+        _hh, w0, h0, c0, hd0 = self._parse_raw_matrix(0)
+        self._m0_grid_cache = (raw0, w0, h0, c0, hd0)
+        return w0, h0, c0, hd0
+
+    def _nearest_matrix0_texture_id(
+        self,
+        mx: int,
+        my: int,
+        w0: int,
+        h0: int,
+        m0_hdrs: list[int | None],
+        headers: list[dict[str, Any]],
+        max_radius: int = 4,
+    ) -> int | None:
+        if 0 <= mx < w0 and 0 <= my < h0:
+            hid0 = m0_hdrs[my * w0 + mx]
+            if hid0 is not None and 0 <= hid0 < len(headers):
+                return headers[hid0]["texture_id"]
+
+        for r in range(1, max_radius + 1):
+            candidates: list[tuple[int, int, int, int]] = []
+            for dy in range(-r, r + 1):
+                ny = my + dy
+                if not (0 <= ny < h0):
+                    continue
+                for dx in range(-r, r + 1):
+                    if max(abs(dx), abs(dy)) != r:
+                        continue
+                    nx = mx + dx
+                    if not (0 <= nx < w0):
+                        continue
+                    hid = m0_hdrs[ny * w0 + nx]
+                    if hid is not None and 0 <= hid < len(headers):
+                        candidates.append((dx * dx + dy * dy, abs(dy), abs(dx), headers[hid]["texture_id"]))
+            if candidates:
+                candidates.sort()
+                return candidates[0][3]
+        return None
+
+    def resolve_effective_texture_id(
+        self,
+        chunk_id: int,
+        mx: int | None = None,
+        my: int | None = None,
+        header_id: int | None = None,
+    ) -> int | None:
+        """Resolve a valid BTX0 texture_id for a chunk, inheriting from Matrix 0 neighbors for border chunks."""
+        headers = self._get_headers()
+        if header_id is not None and 0 <= header_id < len(headers):
+            return headers[header_id]["texture_id"]
+
+        w0, h0, m0_chunks, m0_hdrs = self._get_matrix0_grid()
+
+        # If Matrix 0 coordinates are supplied, check that cell and expand outward (3x3, 5x5, ...)
+        if mx is not None and my is not None and 0 <= mx < w0 and 0 <= my < h0:
+            tid = self._nearest_matrix0_texture_id(mx, my, w0, h0, m0_hdrs, headers, max_radius=4)
+            if tid is not None:
+                return tid
+
+        # Check chunk's own assigned headers across all matrices
+        chunk_headers = self._find_headers_for_chunk(chunk_id)
+        if chunk_headers:
+            return chunk_headers[0]["texture_id"]
+
+        # Fallback: locate any Matrix 0 cells holding chunk_id and inherit from nearest valid neighbor
+        cells_with_chunk = [
+            (idx % w0, idx // w0) for idx, cid in enumerate(m0_chunks) if cid == chunk_id
+        ]
+        if cells_with_chunk:
+            for r in range(1, 5):
+                ring_tids: Counter[int] = Counter()
+                for cx, cy in cells_with_chunk:
+                    tid = self._nearest_matrix0_texture_id(cx, cy, w0, h0, m0_hdrs, headers, max_radius=r)
+                    if tid is not None:
+                        ring_tids[tid] += 1
+                if ring_tids:
+                    # Pick most common texture_id among nearest valid neighbors (tie-break by lowest id)
+                    return min(ring_tids.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+
+        return None
+
     def get_matrix(self, matrix_id: int) -> dict[str, Any]:
         """Parse a map matrix (a/0/0/9[matrix_id]) with chunk and header assignments."""
         has_headers, width, height, chunk_ids, header_ids = self._parse_raw_matrix(matrix_id)
@@ -417,6 +510,10 @@ class MapsStore:
                 hdr = fallback_hdr
                 hid = fallback_hdr["header_id"]
 
+            tex_id = hdr["texture_id"] if hdr is not None else None
+            if tex_id is None and cid is not None and matrix_id == 0:
+                tex_id = self.resolve_effective_texture_id(cid, mx=x, my=y)
+
             cells.append(
                 {
                     "x": x,
@@ -424,7 +521,7 @@ class MapsStore:
                     "chunk_id": cid,
                     "header_id": hid,
                     "location_name": hdr["location_name"] if hdr is not None else None,
-                    "texture_id": hdr["texture_id"] if hdr is not None else None,
+                    "texture_id": tex_id,
                 }
             )
 
@@ -461,6 +558,10 @@ class MapsStore:
                     seen.add(cid)
                     m0_chunks_by_hdr.setdefault(hid, []).append(cid)
 
+            tex_id = hdr["texture_id"] if hdr is not None else None
+            if tex_id is None and cid is not None:
+                tex_id = self.resolve_effective_texture_id(cid, mx=x, my=y)
+
             cells.append(
                 {
                     "x": x,
@@ -470,7 +571,7 @@ class MapsStore:
                     "location_name": hdr["location_name"] if hdr is not None else None,
                     "map_type": hdr["map_type"] if hdr is not None else None,
                     "category": hdr["category"] if hdr is not None else None,
-                    "texture_id": hdr["texture_id"] if hdr is not None else None,
+                    "texture_id": tex_id,
                     "text_bank_id": hdr["text_bank_id"] if hdr is not None else None,
                 }
             )
@@ -651,6 +752,117 @@ class MapsStore:
             if 0 <= hid < len(headers)
         ]
 
+    def _compute_chunk_heightmap(
+        self,
+        chunk_id: int,
+        raw: bytes | bytearray | memoryview,
+        offsets: tuple[int, ...],
+        width: int,
+        height: int,
+    ) -> list[float]:
+        """Project each tile center vertically against upward-facing BMD0 sec 0 triangles."""
+        total = width * height
+        if total <= 0:
+            return []
+
+        cached = self._heightmap_cache.get(chunk_id)
+        if cached is not None and len(cached) == total:
+            return cached
+
+        cache_key = f"c_{chunk_id}_{width}x{height}"
+        if self.cache is not None:
+            disk_hm = self.cache.get_json("chunk_heightmaps", cache_key)
+            if isinstance(disk_hm, list) and len(disk_hm) == total:
+                self._heightmap_cache[chunk_id] = disk_hm
+                return disk_hm
+
+        sec0 = memoryview(raw)[offsets[0] : offsets[1]]
+        try:
+            bmd = parse_bmd0(sec0, chamfer=False)
+        except Exception:
+            zeros = [0.0] * total
+            self._heightmap_cache[chunk_id] = zeros
+            return zeros
+
+        tile_size = 16.0
+        origin_x = -(width * tile_size) * 0.5
+        origin_z = -(height * tile_size) * 0.5
+        best_y: list[float | None] = [None] * total
+
+        for batch in bmd.get("batches") or []:
+            pos = batch["positions"]
+            idx = batch["indices"]
+            for i in range(0, len(idx), 3):
+                i0 = idx[i] * 3
+                i1 = idx[i + 1] * 3
+                i2 = idx[i + 2] * 3
+                ax, ay, az = pos[i0], pos[i0 + 1], pos[i0 + 2]
+                bx, by, bz = pos[i1], pos[i1 + 1], pos[i1 + 2]
+                cx, cy, cz = pos[i2], pos[i2 + 1], pos[i2 + 2]
+
+                # Upward-facing triangle check (ny / |n| > 0.35)
+                e1x, e1y, e1z = bx - ax, by - ay, bz - az
+                e2x, e2y, e2z = cx - ax, cy - ay, cz - az
+                nx = e1y * e2z - e1z * e2y
+                ny = e1z * e2x - e1x * e2z
+                nz = e1x * e2y - e1y * e2x
+                nlen = math.sqrt(nx * nx + ny * ny + nz * nz)
+                if nlen < 1e-6 or (ny / nlen) <= 0.35:
+                    continue
+
+                min_x = ax if ax < bx else bx
+                if cx < min_x:
+                    min_x = cx
+                max_x = ax if ax > bx else bx
+                if cx > max_x:
+                    max_x = cx
+                min_z = az if az < bz else bz
+                if cz < min_z:
+                    min_z = cz
+                max_z = az if az > bz else bz
+                if cz > max_z:
+                    max_z = cz
+
+                tx0 = max(0, int(math.floor((min_x - origin_x) / tile_size - 0.5)))
+                tx1 = min(width - 1, int(math.ceil((max_x - origin_x) / tile_size - 0.5)))
+                tz0 = max(0, int(math.floor((min_z - origin_z) / tile_size - 0.5)))
+                tz1 = min(height - 1, int(math.ceil((max_z - origin_z) / tile_size - 0.5)))
+                if tx0 > tx1 or tz0 > tz1:
+                    continue
+
+                v0x, v0z = bx - ax, bz - az
+                v1x, v1z = cx - ax, cz - az
+                denom = v0x * v1z - v1x * v0z
+                if abs(denom) < 1e-6:
+                    continue
+                inv_denom = 1.0 / denom
+
+                for ty in range(tz0, tz1 + 1):
+                    pz = origin_z + (ty + 0.5) * tile_size
+                    v2z = pz - az
+                    row_off = ty * width
+                    for tx in range(tx0, tx1 + 1):
+                        px = origin_x + (tx + 0.5) * tile_size
+                        v2x = px - ax
+                        u = (v2x * v1z - v1x * v2z) * inv_denom
+                        if u < -1e-4 or u > 1.0001:
+                            continue
+                        v = (v0x * v2z - v2x * v0z) * inv_denom
+                        if v < -1e-4 or (u + v) > 1.0001:
+                            continue
+                        y_val = ay + u * (by - ay) + v * (cy - ay)
+                        if y_val < 200.0:
+                            cell_idx = row_off + tx
+                            prev = best_y[cell_idx]
+                            if prev is None or y_val > prev:
+                                best_y[cell_idx] = y_val
+
+        heightmap = [round(v, 2) if v is not None else 0.0 for v in best_y]
+        self._heightmap_cache[chunk_id] = heightmap
+        if self.cache is not None:
+            self.cache.put_json("chunk_heightmaps", cache_key, heightmap)
+        return heightmap
+
     def get_map_chunk(self, chunk_id: int) -> dict[str, Any]:
         """Parse a map chunk (a/0/0/8[chunk_id]) into permissions tiles, buildings, and headers."""
         chunks_narc = self._get_narc(CHUNKS_NARC)
@@ -677,10 +889,12 @@ class MapsStore:
                 if width > 0 and height > 0 and grid_end <= len(sec1):
                     editable = True
                     trailing_bytes = len(sec1) - grid_end
+                    heightmap = self._compute_chunk_heightmap(chunk_id, raw, offsets, width, height)
                     tiles = []
                     for y in range(height):
+                        row_off = y * width
                         for x in range(width):
-                            off = 4 + (y * width + x) * stride + perm_rel
+                            off = 4 + (row_off + x) * stride + perm_rel
                             flags, elevation, behavior, collision = struct.unpack_from(
                                 "<4H", sec1, off
                             )
@@ -689,6 +903,7 @@ class MapsStore:
                                     "x": x,
                                     "y": y,
                                     "elevation": elevation,
+                                    "ground_y": heightmap[row_off + x],
                                     "flags": flags,
                                     "behavior": behavior,
                                     "collision": collision,
@@ -708,7 +923,11 @@ class MapsStore:
             b["is_foliage_candidate"] = b["model_id"] in repeated_foliage_ids
 
         chunk_headers = self._find_headers_for_chunk(chunk_id)
-        default_texture_id = chunk_headers[0]["texture_id"] if chunk_headers else 0
+        if chunk_headers:
+            default_texture_id = chunk_headers[0]["texture_id"]
+        else:
+            eff_tid = self.resolve_effective_texture_id(chunk_id)
+            default_texture_id = eff_tid if eff_tid is not None else 0
 
         return {
             "chunk_id": chunk_id,
@@ -876,6 +1095,7 @@ class MapsStore:
         self,
         chunk_id: int,
         texture_id: int | None = None,
+        apply_chamfer: bool = False,
     ) -> dict[str, Any]:
         """Parse sec 0 BMD0 3D geometry of a map chunk and bind BTX0 textures."""
         chunks_narc = self._get_narc(CHUNKS_NARC)
@@ -897,16 +1117,24 @@ class MapsStore:
                     grid_w, grid_h = gw, gh
 
         chunk_headers = self._find_headers_for_chunk(chunk_id)
-        default_texture_id = chunk_headers[0]["texture_id"] if chunk_headers else None
-        resolved_tex_id = texture_id if texture_id is not None else default_texture_id
+        default_texture_id = (
+            chunk_headers[0]["texture_id"]
+            if chunk_headers
+            else self.resolve_effective_texture_id(chunk_id)
+        )
+        resolved_tex_id = (
+            texture_id
+            if texture_id is not None
+            else (default_texture_id if default_texture_id is not None else self.resolve_effective_texture_id(chunk_id))
+        )
 
         btx: BTX0File | None = None
         if texture_id is not None:
             _narc, btx = self._get_btx0(texture_id)
-        elif default_texture_id is not None:
+        elif resolved_tex_id is not None:
             tex_narc = self._get_narc(TEXTURES_NARC)
-            if 0 <= default_texture_id < len(tex_narc):
-                _narc, btx = self._get_btx0(default_texture_id)
+            if 0 <= resolved_tex_id < len(tex_narc):
+                _narc, btx = self._get_btx0(resolved_tex_id)
 
         if btx is None and bmd.get("has_embedded_tex0"):
             tex0_off = bmd["embedded_tex0_offset"]
@@ -933,7 +1161,8 @@ class MapsStore:
                         non_solid_tex_names.add(tex_obj.name.casefold())
             batch_semantics.append((tex_obj, pal_idx, sem))
 
-        apply_edge_chamfer_to_bmd(bmd, skip_tex_names=non_solid_tex_names)
+        if apply_chamfer:
+            apply_edge_chamfer_to_bmd(bmd, skip_tex_names=non_solid_tex_names)
 
         textures_out: list[dict[str, Any]] = []
         seen_tex_keys: set[str] = set()

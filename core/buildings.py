@@ -225,9 +225,10 @@ class BuildingStore:
         is_interior: bool = False,
         pack_id: int | None = None,
         foliage_hint: bool = False,
+        apply_chamfer: bool = False,
     ) -> dict[str, Any]:
         """Parse a Gen 5 3D building BMD0 mesh and bind its BTX0 textures."""
-        cache_key = (model_id, bool(is_interior), pack_id, bool(foliage_hint))
+        cache_key = (model_id, bool(is_interior), pack_id, bool(foliage_hint), bool(apply_chamfer))
         cached = self._mesh_cache.get(cache_key)
         if cached is not None:
             return cached
@@ -260,7 +261,8 @@ class BuildingStore:
                         non_solid_tex_names.add(tex_obj.name.casefold())
             batch_semantics.append((tex_obj, pal_idx, sem, is_fol))
 
-        apply_edge_chamfer_to_bmd(bmd, skip_tex_names=non_solid_tex_names)
+        if apply_chamfer:
+            apply_edge_chamfer_to_bmd(bmd, skip_tex_names=non_solid_tex_names)
 
         textures_out: list[dict[str, Any]] = []
         seen_tex_keys: set[str] = set()

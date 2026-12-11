@@ -489,8 +489,13 @@ export class NpcManager {
     }
 
     const destChunk = this.streamer.getChunkAtMatrix(next.mx, next.my);
+    const destTile = this.streamer.getTileAt(next.mx, next.my, next.tileX, next.tileY);
     const targetY =
-      npc.elevInput === 0 ? elevationToWorldY(0, destChunk, next.tileX, next.tileY) : npc.currY;
+      destTile && typeof destTile.ground_y === 'number' && Number.isFinite(destTile.ground_y)
+        ? destTile.ground_y
+        : npc.elevInput === 0
+        ? elevationToWorldY(0, destChunk, next.tileX, next.tileY)
+        : npc.currY;
 
     // 3D occupancy check against other NPCs (unless yielding)
     if (!npc.yielding && this.isOccupiedByNpc(next.mx, next.my, next.tileX, next.tileY, targetY, npc.key)) {
@@ -818,8 +823,30 @@ export class NpcManager {
     return lineFn(zoneName);
   }
 
+  _findNpcAtTile(mx, my, tileX, tileY, playerY, playerBand) {
+    for (const npc of this.npcs.values()) {
+      const matchCurrent =
+        npc.mx === mx && npc.my === my && npc.tx === tileX && npc.ty === tileY;
+      const matchTarget =
+        npc.isMoving &&
+        npc.targetMx === mx &&
+        npc.targetMy === my &&
+        npc.targetTx === tileX &&
+        npc.targetTy === tileY;
+
+      if (!matchCurrent && !matchTarget) continue;
+
+      const npcBand = getElevBand(npc.currY);
+      if (Math.abs(npcBand - playerBand) <= 1 && Math.abs(npc.currY - playerY) < 12.0) {
+        return npc;
+      }
+    }
+    return null;
+  }
+
   /**
-   * Check 1 tile ahead of the player's facing direction (same elevBand).
+   * Check 1 tile ahead of the player's facing direction (same elevBand),
+   * or 2 tiles ahead across a counter/desk tile.
    * If an NPC is there, turn that NPC toward the player and return { npc, text }.
    *
    * @param {object} playerState
@@ -845,23 +872,22 @@ export class NpcManager {
     const playerY = playerState.y || 0;
     const playerBand = getElevBand(playerY);
 
-    let targetNpc = null;
-    for (const npc of this.npcs.values()) {
-      const matchCurrent =
-        npc.mx === ahead.mx && npc.my === ahead.my && npc.tx === ahead.tileX && npc.ty === ahead.tileY;
-      const matchTarget =
-        npc.isMoving &&
-        npc.targetMx === ahead.mx &&
-        npc.targetMy === ahead.my &&
-        npc.targetTx === ahead.tileX &&
-        npc.targetTy === ahead.tileY;
+    let targetNpc = this._findNpcAtTile(ahead.mx, ahead.my, ahead.tileX, ahead.tileY, playerY, playerBand);
 
-      if (!matchCurrent && !matchTarget) continue;
-
-      const npcBand = getElevBand(npc.currY);
-      if (Math.abs(npcBand - playerBand) <= 1 && Math.abs(npc.currY - playerY) < 12.0) {
-        targetNpc = npc;
-        break;
+    // Allow talking across counters/desks (e.g. Nurse Joy behind Pokémon Center counter)
+    if (!targetNpc && activeStreamer) {
+      const aheadTile = activeStreamer.getTileAt(ahead.mx, ahead.my, ahead.tileX, ahead.tileY);
+      if (aheadTile && (!aheadTile.walkable || aheadTile.behavior === 212)) {
+        const ahead2 = offsetTile(
+          ahead.mx,
+          ahead.my,
+          ahead.tileX,
+          ahead.tileY,
+          delta.dx,
+          delta.dy,
+          { mx: 0, my: 0, tileX: 0, tileY: 0 }
+        );
+        targetNpc = this._findNpcAtTile(ahead2.mx, ahead2.my, ahead2.tileX, ahead2.tileY, playerY, playerBand);
       }
     }
 

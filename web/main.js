@@ -1,6 +1,7 @@
 /**
  * PokéForge Runner — Main Application Entry & Game Loop
- * Coordinates WorldStreamer, OverworldPhysics, HD3DRenderer, and SecondScreenUI.
+ * Coordinates WorldStreamer, OverworldPhysics, RenderEngine, StoryManager,
+ * Top-Left Party HUD with Hover Tooltip, Minimalist Dialogue, PokeMMO Tab Menu, and BattleUI.
  */
 
 import { WorldStreamer } from './engine/streamer.js';
@@ -8,6 +9,7 @@ import { OverworldPhysics, FIXED_DT, MAX_SUB_STEPS } from './engine/physics.js';
 import { NpcManager } from './engine/entities.js';
 import { HD3DRenderer } from './engine/renderer3d.js';
 import { RenderEngine } from './engine/render/RenderEngine.js';
+import { StoryManager } from './engine/story.js';
 import { SecondScreenUI } from './ui/second_screen.js';
 import { BattleUI } from './ui/battle.js';
 
@@ -27,18 +29,64 @@ const SEASON_LABELS = {
 };
 
 const CAMERA_LABELS = {
-  classic: 'Clásica Gen 5',
+  classic: 'Clásica DS',
   free: 'Libre 3D',
   topdown: 'Aérea',
 };
 
-const TOD_ICONS = {
-  morning: '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"></path><path d="m4.93 10.93 1.41 1.41"></path><path d="M2 18h2"></path><path d="M20 18h2"></path><path d="m19.07 10.93-1.41 1.41"></path><path d="M22 22H2"></path><path d="m8 6 4-4 4 4"></path><path d="M16 18a4 4 0 0 0-8 0"></path></svg>',
-  day: '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></svg>',
-  sunset: '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10V2"></path><path d="m4.93 10.93 1.41 1.41"></path><path d="M2 18h2"></path><path d="M20 18h2"></path><path d="m19.07 10.93-1.41 1.41"></path><path d="M22 22H2"></path><path d="m16 6-4 4-4-4"></path><path d="M16 18a4 4 0 0 0-8 0"></path></svg>',
-  night: '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></svg>',
-  auto: '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>',
+const TYPE_COLORS = {
+  normal: '#9ca3af',
+  planta: '#22c55e',
+  grass: '#22c55e',
+  fuego: '#ef4444',
+  fire: '#ef4444',
+  agua: '#3b82f6',
+  water: '#3b82f6',
+  electrico: '#eab308',
+  electric: '#eab308',
+  hielo: '#38bdf8',
+  ice: '#38bdf8',
+  lucha: '#dc2626',
+  fighting: '#dc2626',
+  veneno: '#a855f7',
+  poison: '#a855f7',
+  tierra: '#d97706',
+  ground: '#d97706',
+  volador: '#818cf8',
+  flying: '#818cf8',
+  psiquico: '#ec4899',
+  psychic: '#ec4899',
+  bicho: '#84cc16',
+  bug: '#84cc16',
+  roca: '#a16207',
+  rock: '#a16207',
+  fantasma: '#6366f1',
+  ghost: '#6366f1',
+  dragon: '#4f46e5',
+  siniestro: '#475569',
+  dark: '#475569',
+  acero: '#64748b',
+  steel: '#64748b',
 };
+
+const EMPTY_SLOT_SVG =
+  '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h6M15 12h6"></path><circle cx="12" cy="12" r="2.5"></circle></svg>';
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function normType(t) {
+  return String(t ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -61,27 +109,25 @@ class RunnerApp {
     this.elWarpFade = document.getElementById('warp-fade');
     this.elEncounterFlash = document.getElementById('encounter-flash');
 
-    // HUD elements
+    // Top-Left & Top-Right HUD elements
     this.elZoneName = document.getElementById('hud-zone-name');
-    this.elZoneBadge = document.getElementById('hud-zone-badge');
-    this.elCoords = document.getElementById('hud-coords');
-    this.elChunk = document.getElementById('hud-chunk');
+    this.elZoneScope = document.getElementById('hud-zone-scope');
+    this.elClock = document.getElementById('hud-clock');
+    this.elMoney = document.getElementById('hud-money');
     this.elNoclipTag = document.getElementById('hud-noclip-tag');
-    this.elTodIcon = document.getElementById('hud-tod-icon');
-    this.elTodLabel = document.getElementById('hud-tod-label');
-    this.elSeasonLabel = document.getElementById('hud-season-label');
+    this.elPartyBar = document.getElementById('hud-party-bar');
+    this.elPartyTooltip = document.getElementById('hud-party-tooltip');
     this.elFps = document.getElementById('hud-fps');
     this.elBtnOpenDs = document.getElementById('btn-open-ds');
     this.elHudControls = document.getElementById('hud-controls');
     this.elBtnHideHints = document.getElementById('btn-hide-hints');
     this.elToast = document.getElementById('hud-toast');
 
-    // Cozy NPC Dialogue Box elements
+    // Minimalist Sandy-Cream Dialogue Box elements
     this.elDialogueBox = document.getElementById('npc-dialogue-box');
-    this.elDialogueSpeaker = document.getElementById('npc-dialogue-speaker');
-    this.elDialogueZone = document.getElementById('npc-dialogue-zone');
     this.elDialogueText = document.getElementById('npc-dialogue-text');
-    this.elBtnCloseDialogue = document.getElementById('btn-close-dialogue');
+    this.elDialogueChoices = document.getElementById('npc-dialogue-choices');
+    this.elDialogueCaret = document.getElementById('npc-dialogue-caret');
 
     this.status = null;
     this.worldData = null;
@@ -89,6 +135,7 @@ class RunnerApp {
     this.npcManager = null;
     this.physics = null;
     this.renderer = null;
+    this.story = new StoryManager();
     this.ui = null;
     this.battleUI = null;
 
@@ -96,7 +143,9 @@ class RunnerApp {
     this.isTransitioning = false;
     this.dialogueOpen = false;
     this._activeDialogue = null;
-    this._hintsHiddenManually = false;
+    this._dialogueQueue = null;
+    this._dialoguePageIdx = 0;
+    this._hoveredPartyIdx = -1;
     this.stepsSinceBattle = 0;
     this._encounterPending = false;
     this.lastOverworldPos = { mx: 24, my: 22, tileX: 16, tileY: 16, chunkId: 0 };
@@ -110,11 +159,12 @@ class RunnerApp {
     this._accumulator = 0;
     this._rafId = 0;
     this._lastHudUpdateMs = 0;
+    this._lastClockUpdateMs = 0;
     this._hudTextCache = {
       zoneName: '',
-      zoneBadge: '',
-      coords: '',
-      chunk: '',
+      zoneScope: '',
+      clock: '',
+      money: '',
       fps: '',
     };
 
@@ -178,13 +228,14 @@ class RunnerApp {
       const useLegacyEngine = urlParams.get('engine') === 'legacy';
       this._setBootStatus(
         useLegacyEngine
-          ? 'Inicializando motor 3D WebGL2 HD (Legacy)...'
-          : 'Inicializando motor HDR Diorama (Three.js)...'
+          ? 'Inicializando motor 3D WebGL2 (Legacy)...'
+          : 'Inicializando motor Pixel-Art Gen 5...'
       );
       this.renderer = useLegacyEngine
         ? new HD3DRenderer(this.canvas, this.streamer)
         : new RenderEngine(this.canvas, this.streamer);
       this.renderer.init();
+      this.renderer.setPlayerSpriteId?.(status?.player_sprite_id ?? 0);
       this.renderer.attachCameraControls(this.canvas);
 
       this.physics = new OverworldPhysics(this.streamer, {
@@ -194,6 +245,7 @@ class RunnerApp {
           if (zoneInfo?.locationName) {
             this.showToast(zoneInfo.locationName, 1600);
           }
+          this.story.onEnterZone(zoneInfo);
           this._refreshZoneHud();
         },
         onStep: () => {
@@ -203,55 +255,67 @@ class RunnerApp {
           }
           this._onPlayerStep(st);
         },
-        onGrassRustle: () => {
-          // Handled via _onPlayerStep for consistent cooldown & cave support
-        },
+        onGrassRustle: () => {},
       });
 
       this.battleUI = new BattleUI({
+        story: this.story,
         onBattleEnd: (res) => {
           this.stepsSinceBattle = 0;
           this.physics?.clearInputs();
-          if (this.battleUI?.party) {
-            this.ui?.setTeamData({ party: this.battleUI.party });
+          if (res?.outcome === 'win' && res.isTrainer) {
+            if (res.trainerName === 'Bel') {
+              this.story.getState().flags.beatBel = true;
+            } else if (res.trainerName === 'N') {
+              this.story.getState().flags.beatN = true;
+              this.story.getState().chapter = Math.max(this.story.getState().chapter, 4);
+            }
           }
+          this.saveGame(false);
+          this._renderPartyHud();
+          this.ui?.refreshStoryUI();
+
           if (res?.outcome === 'caught' && res.enemy?.name) {
             this.showToast(`¡${res.enemy.name} atrapado!`, 2400);
+          } else if (res?.leveledUp) {
+            this.showToast('¡Tu Pokémon subió de nivel!', 2400);
           }
         },
       });
 
       this.ui = new SecondScreenUI({
+        story: this.story,
         onFastTravel: (dest) => this.fastTravel(dest),
         onSettingsChange: (partial) => this.applyHDSettings(partial),
         onNoclipChange: (enabled) => this.setNoclip(enabled),
         onWarp: (warp) => this.handleWarp(warp),
         onReturnOverworld: () => this.returnToOverworld(),
+        onSave: () => this.saveGame(true),
+        onResetSave: () => this.resetSave(),
+        onChooseStarterPrompt: () => this.openStarterPrompt(),
+        onPartyUpdated: () => this._renderPartyHud(),
+        onToast: (msg) => this.showToast(msg, 2000),
         onToggle: (open) => {
           if (open) {
             this.closeDialogue();
+            this._hidePartyTooltip();
             this.physics?.clearInputs();
           }
         },
       });
 
+      this.story.onChange(() => {
+        this._renderPartyHud();
+        this._updateStoryHudCounters();
+        this.ui?.refreshStoryUI();
+      });
+
       this.ui.setRomInfo(status);
       this.ui.setWorldData(worldData);
       this.ui.syncSettings(this.renderer.getHDSettings(), false);
-      this._updateEnvHud();
+      this._renderPartyHud();
+      this._updateStoryHudCounters();
 
-      // Load sample Pokémon team for 2nd screen & battle system
-      fetchJson('/api/pokemon/sample')
-        .then((sample) => {
-          this.ui.setTeamData(sample);
-          const list = Array.isArray(sample)
-            ? sample
-            : sample?.party || sample?.team || sample?.pokemon || [];
-          this.battleUI?.setParty(list);
-        })
-        .catch(() => this.ui.setTeamData([]));
-
-      // Determine spawn in Pueblo Arcilla (Chunk 0)
       this._setBootStatus('Cargando Pueblo Arcilla (Chunk #0)...');
       await this._spawnInitialPlayer();
       this.npcManager?.syncChunks(this.streamer.getActiveChunks());
@@ -259,12 +323,10 @@ class RunnerApp {
       this._bindGlobalEvents();
       this._exposeDebugHandle();
 
-      // Hide boot overlay
       this.ready = true;
       this.elBootOverlay?.classList.add('fade-out');
       setTimeout(() => this.elBootOverlay?.classList.add('hidden'), 300);
 
-      // Start 60Hz fixed-timestep game loop
       this._lastFrameTime = performance.now();
       this._accumulator = 0;
       this._rafId = requestAnimationFrame((t) => this._loop(t));
@@ -277,6 +339,22 @@ class RunnerApp {
   }
 
   async _spawnInitialPlayer() {
+    const saved = this.story.loadedFromSave ? this.story.getState().savedPosition : null;
+    if (saved && typeof saved.mx === 'number' && typeof saved.my === 'number') {
+      try {
+        const matId = saved.matrixId ?? 0;
+        await this.streamer.loadMatrix(matId, saved.mx, saved.my);
+        this.physics.teleportTo(saved.mx, saved.my, saved.tileX ?? 15, saved.tileY ?? 15, saved.facing || 'south');
+        if (matId === 0) {
+          this.lastOverworldPos = { mx: saved.mx, my: saved.my, tileX: saved.tileX ?? 15, tileY: saved.tileY ?? 15 };
+        }
+        this._refreshZoneHud();
+        return;
+      } catch (_) {
+        // Fallback to default spawn
+      }
+    }
+
     const start = this.status?.start || this.status?.spawn || {};
     const startChunkId = start.chunk_id ?? this.status?.start_chunk_id ?? 0;
     const cell = this.streamer.findMatrixCellForChunk(startChunkId);
@@ -304,16 +382,16 @@ class RunnerApp {
     });
 
     this.elBtnOpenDs?.addEventListener('click', () => {
-      this.ui?.toggle();
+      this.ui?.toggle('home');
     });
 
     this.elBtnHideHints?.addEventListener('click', () => {
-      this._hintsHiddenManually = true;
       this.elHudControls?.classList.add('hidden');
     });
 
-    this.elBtnCloseDialogue?.addEventListener('click', () => {
-      this.closeDialogue();
+    this.elDialogueBox?.addEventListener('click', (e) => {
+      if (e.target.closest('.dialogue-choice-btn')) return;
+      this.advanceDialogue();
     });
 
     window.addEventListener('keydown', (e) => {
@@ -321,31 +399,72 @@ class RunnerApp {
       const isTyping = targetTag === 'INPUT' || targetTag === 'TEXTAREA';
 
       if (e.code === 'Escape') {
+        if (this.battleUI?.isActive) return;
+        e.preventDefault();
         if (this.dialogueOpen) {
-          e.preventDefault();
           this.closeDialogue();
           return;
         }
         if (this.ui?.isOpen) {
-          e.preventDefault();
-          this.ui.close();
+          if (this.ui.activeTab !== 'home') {
+            this.ui.setTab('home');
+          } else {
+            this.ui.close();
+          }
+          return;
         }
+        this.ui?.open('home');
         return;
       }
 
       if (e.code === 'Tab') {
+        if (this.battleUI?.isActive) return;
         e.preventDefault();
         this.closeDialogue();
-        this.ui?.toggle();
+        this.ui?.toggle('home');
         return;
       }
 
       if (isTyping) return;
 
+      // Number keys 1-3 for dialogue choices when active
+      if (this.dialogueOpen && this._hasActiveChoices()) {
+        if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+          const idx = Number(e.code.slice(-1)) - 1;
+          const choice = this._dialogueQueue?.choices?.[idx];
+          if (choice) {
+            e.preventDefault();
+            this._handleDialogueChoice(choice.value);
+            return;
+          }
+        }
+      }
+
+      // Quick shortcuts inside Home menu
+      if (this.ui?.isOpen && this.ui.activeTab === 'home') {
+        const mapKeys = {
+          Digit1: 'team',
+          Digit2: 'bag',
+          Digit3: 'trainer',
+          Digit4: 'pokedex',
+          Digit5: 'zone',
+          Digit6: 'graphics',
+          KeyM: 'map',
+          KeyH: 'help',
+        };
+        if (mapKeys[e.code]) {
+          e.preventDefault();
+          this.ui.setTab(mapKeys[e.code]);
+          return;
+        }
+      }
+
       if (e.code === 'KeyE' || e.code === 'Space' || e.code === 'Enter') {
         if (this.dialogueOpen) {
           e.preventDefault();
-          if (!e.repeat) this.closeDialogue();
+          if (!e.repeat && !this._hasActiveChoices()) {
+            this.advanceDialogue();
+          }
           return;
         }
         if (!this.ui?.isOpen && !this.battleUI?.isActive && !this.isTransitioning) {
@@ -360,9 +479,10 @@ class RunnerApp {
 
       if (this.dialogueOpen) return;
 
-      if (e.code === 'KeyM') {
+      if (e.code === 'KeyM' && !this.battleUI?.isActive) {
         e.preventDefault();
-        this.ui?.toggle();
+        if (this.ui?.isOpen && this.ui.activeTab === 'map') this.ui.close();
+        else this.ui?.open('map');
         return;
       }
 
@@ -378,7 +498,7 @@ class RunnerApp {
       if (e.code === 'KeyT') {
         const tod = this.renderer?.cycleTimeOfDay();
         if (tod) {
-          this._updateEnvHud();
+          this._updateStoryHudCounters();
           this.ui?.syncSettings(this.renderer.getHDSettings(), this.physics.getState().noclip);
           this.showToast(`Hora del día: ${TOD_LABELS[tod] || tod}`);
         }
@@ -395,11 +515,9 @@ class RunnerApp {
 
       if (e.code === 'KeyH') {
         this.elHudControls?.classList.toggle('hidden');
-        this._hintsHiddenManually = Boolean(this.elHudControls?.classList.contains('hidden'));
         return;
       }
 
-      // Forward movement keys to physics when 2nd screen, battle & dialogue are closed
       if (!this.ui?.isOpen && !this.battleUI?.isActive && !this.dialogueOpen) {
         this.physics?.setKey(e.code, true);
       }
@@ -410,6 +528,128 @@ class RunnerApp {
     });
   }
 
+  /* ========================================================================
+     Top-Left 6-Slot Party HUD & Hover Tooltip (PokeMMO Style)
+     ======================================================================== */
+  _renderPartyHud() {
+    if (!this.elPartyBar) return;
+    const party = this.story.getParty();
+    this.elPartyBar.innerHTML = '';
+
+    for (let i = 0; i < 6; i++) {
+      const mon = party[i] || null;
+      const slot = document.createElement('button');
+      slot.type = 'button';
+
+      if (!mon) {
+        slot.className = 'party-slot empty';
+        slot.disabled = true;
+        slot.setAttribute('aria-label', `Ranura ${i + 1} vacía`);
+        slot.innerHTML = EMPTY_SLOT_SVG;
+      } else {
+        const pct = Math.max(0, Math.min(100, Math.round((mon.hp / Math.max(1, mon.max_hp)) * 100)));
+        const hpCls = pct <= 20 ? 'hp-low' : pct <= 50 ? 'hp-mid' : 'hp-high';
+        slot.className = `party-slot filled${mon.hp <= 0 ? ' fainted' : ''}`;
+        slot.setAttribute('aria-label', `${mon.name} Nv. ${mon.level}`);
+        slot.innerHTML = `
+          <img src="/api/sprites/${mon.species_id}/image.png?view=front&scale=1" alt="${escapeHtml(mon.name)}">
+          <span class="party-slot-hp"><span class="party-slot-hp-fill ${hpCls}" style="width:${pct}%"></span></span>
+        `;
+        slot.addEventListener('mouseenter', () => this._showPartyTooltip(i));
+        slot.addEventListener('mouseleave', () => this._hidePartyTooltip());
+        slot.addEventListener('click', () => {
+          this._hidePartyTooltip();
+          this.ui?.open('team');
+        });
+      }
+      this.elPartyBar.appendChild(slot);
+    }
+
+    if (this._hoveredPartyIdx >= 0 && party[this._hoveredPartyIdx]) {
+      this._showPartyTooltip(this._hoveredPartyIdx);
+    }
+  }
+
+  _showPartyTooltip(index) {
+    if (!this.elPartyTooltip) return;
+    const mon = this.story.getParty()[index];
+    if (!mon) {
+      this._hidePartyTooltip();
+      return;
+    }
+    this._hoveredPartyIdx = index;
+
+    const hpPct = Math.max(0, Math.min(100, Math.round((mon.hp / Math.max(1, mon.max_hp)) * 100)));
+    const hpCls = hpPct <= 20 ? 'hp-low' : hpPct <= 50 ? 'hp-mid' : 'hp-high';
+    const expPct = Math.max(0, Math.min(100, Math.round(((mon.exp || 0) / Math.max(1, mon.next_exp || 100)) * 100)));
+
+    const typesHtml = (mon.types || [])
+      .map((t) => `<span class="type-badge" style="background:${TYPE_COLORS[normType(t)] || '#475569'}">${escapeHtml(t)}</span>`)
+      .join('');
+
+    const movesHtml = (mon.moves || [])
+      .slice(0, 4)
+      .map((mv) => {
+        const color = TYPE_COLORS[normType(mv.type_name)] || '#475569';
+        return `
+          <div class="ptip-move-row">
+            <span class="type-badge" style="background:${color}">${escapeHtml(mv.type_name || 'Normal')}</span>
+            <span class="ptip-move-name">${escapeHtml(mv.name)}</span>
+            <span class="ptip-move-pp mono">${mv.pp ?? 0} / ${mv.max_pp ?? mv.pp ?? 0}</span>
+          </div>
+        `;
+      })
+      .join('');
+
+    this.elPartyTooltip.innerHTML = `
+      <div class="ptip-head">
+        <div class="ptip-sprite-wrap">
+          <img src="/api/sprites/${mon.species_id}/image.png?view=front&scale=2" alt="${escapeHtml(mon.name)}">
+        </div>
+        <div class="ptip-title-col">
+          <div class="ptip-name-row">
+            <span class="ptip-name">${escapeHtml(mon.name)}</span>
+            <span class="ptip-lvl mono">Nv. ${mon.level}</span>
+          </div>
+          <div class="ptip-types">${typesHtml}</div>
+        </div>
+      </div>
+      <div class="ptip-bars">
+        <div class="ptip-bar-row">
+          <span class="ptip-bar-label mono">PS</span>
+          <div class="ptip-bar-track"><div class="ptip-bar-fill ${hpCls}" style="width:${hpPct}%"></div></div>
+          <span class="ptip-bar-val mono">${mon.hp} / ${mon.max_hp}</span>
+        </div>
+        <div class="ptip-bar-row">
+          <span class="ptip-bar-label mono">EXP</span>
+          <div class="ptip-bar-track"><div class="ptip-bar-fill exp" style="width:${expPct}%"></div></div>
+          <span class="ptip-bar-val mono">${expPct}%</span>
+        </div>
+      </div>
+      <div class="ptip-section-title">MOVIMIENTOS</div>
+      <div class="ptip-moves">${movesHtml}</div>
+      <div class="ptip-meta-grid">
+        <div>
+          <span class="ptip-meta-k">Naturaleza</span>
+          <span class="ptip-meta-v">${escapeHtml(mon.nature || 'Audaz')}</span>
+        </div>
+        <div>
+          <span class="ptip-meta-k">Objeto Equipado</span>
+          <span class="ptip-meta-v">${escapeHtml(mon.item || 'Ninguno')}</span>
+        </div>
+      </div>
+    `;
+    this.elPartyTooltip.classList.remove('hidden');
+  }
+
+  _hidePartyTooltip() {
+    this._hoveredPartyIdx = -1;
+    this.elPartyTooltip?.classList.add('hidden');
+  }
+
+  /* ========================================================================
+     Minimalist Sandy-Cream Multi-Page Dialogue & Story Choices
+     ======================================================================== */
   interactNpc() {
     if (!this.ready || this.isTransitioning || this.battleUI?.isActive || this.ui?.isOpen) {
       return null;
@@ -418,19 +658,160 @@ class RunnerApp {
     const res = this.npcManager?.interactFacing(playerState, this.streamer);
     if (!res) return null;
 
-    this.physics?.clearInputs();
-    this.dialogueOpen = true;
-    this._activeDialogue = res;
-
-    const speaker = res.npc?.spriteId !== undefined
-      ? `Habitante de Teselia · #${res.npc.id ?? 0}`
-      : 'Habitante de Teselia';
-    if (this.elDialogueSpeaker) this.elDialogueSpeaker.textContent = speaker;
-    if (this.elDialogueZone) this.elDialogueZone.textContent = res.npc?.zoneName || 'Teselia';
-    if (this.elDialogueText) this.elDialogueText.textContent = res.text;
-    this.elDialogueBox?.classList.remove('hidden');
-    this.elHudControls?.classList.add('hidden');
+    const zoneInfo = this.streamer?.getCurrentZoneInfo(playerState.x, playerState.z);
+    const seq = this.story.resolveInteraction({
+      npc: res.npc,
+      text: res.text,
+      zoneInfo,
+    });
+    this._activeDialogue = { ...res, sequence: seq };
+    this.openDialogueSequence(seq);
     return res;
+  }
+
+  openStarterPrompt() {
+    this.openDialogueSequence({
+      context: 'choose_starter',
+      pages: [
+        {
+          speaker: 'Prof.ª Encina',
+          text: 'Elige a tu primer compañero Pokémon para recorrer Teselia: Snivy (Planta), Tepig (Fuego) u Oshawott (Agua).',
+        },
+      ],
+      choices: [
+        { label: 'Snivy (Planta)', value: 'starter_snivy' },
+        { label: 'Tepig (Fuego)', value: 'starter_tepig' },
+        { label: 'Oshawott (Agua)', value: 'starter_oshawott' },
+      ],
+    });
+  }
+
+  openDialogueSequence(seq) {
+    if (!seq || !Array.isArray(seq.pages) || !seq.pages.length) return;
+    this.physics?.clearInputs();
+    this._hidePartyTooltip();
+    this.dialogueOpen = true;
+    this._dialogueQueue = seq;
+    this._dialoguePageIdx = 0;
+    this._renderDialoguePage();
+    this.elDialogueBox?.classList.remove('hidden');
+  }
+
+  _hasActiveChoices() {
+    if (!this._dialogueQueue?.choices?.length) return false;
+    return this._dialoguePageIdx >= this._dialogueQueue.pages.length - 1;
+  }
+
+  _renderDialoguePage() {
+    if (!this._dialogueQueue || !this.elDialogueText) return;
+    const page = this._dialogueQueue.pages[this._dialoguePageIdx];
+    if (!page) {
+      this.closeDialogue();
+      return;
+    }
+
+    if (page.speaker) {
+      this.elDialogueText.innerHTML = `<strong class="dialogue-speaker-inline">${escapeHtml(page.speaker)}:</strong>${escapeHtml(page.text)}`;
+    } else {
+      this.elDialogueText.textContent = page.text;
+    }
+
+    const showChoices = this._hasActiveChoices();
+    if (this.elDialogueChoices) {
+      this.elDialogueChoices.innerHTML = '';
+      if (showChoices) {
+        for (const ch of this._dialogueQueue.choices) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'dialogue-choice-btn';
+          btn.textContent = ch.label;
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this._handleDialogueChoice(ch.value);
+          });
+          this.elDialogueChoices.appendChild(btn);
+        }
+        this.elDialogueChoices.classList.remove('hidden');
+      } else {
+        this.elDialogueChoices.classList.add('hidden');
+      }
+    }
+
+    this.elDialogueCaret?.classList.toggle('hidden', showChoices);
+  }
+
+  advanceDialogue() {
+    if (!this.dialogueOpen) return;
+    if (this._hasActiveChoices()) return;
+    if (this._dialogueQueue && this._dialoguePageIdx < this._dialogueQueue.pages.length - 1) {
+      this._dialoguePageIdx++;
+      this._renderDialoguePage();
+      return;
+    }
+    this.closeDialogue();
+  }
+
+  _handleDialogueChoice(value) {
+    if (value.startsWith('starter_')) {
+      const key = value.replace('starter_', '');
+      const mon = this.chooseStarter(key);
+      if (mon) {
+        this.openDialogueSequence({
+          context: 'bel_challenge',
+          pages: [
+            {
+              speaker: 'Bel',
+              text: `¡Has elegido a ${mon.name}! ¡Qué ilusión! ¿Qué te parece si estrenamos nuestros Pokémon con un combate amistoso ahora mismo?`,
+            },
+          ],
+          choices: [
+            { label: 'Sí, combatir con Bel', value: 'battle_bel' },
+            { label: 'Explorar primero', value: 'skip_bel' },
+          ],
+        });
+      }
+      return;
+    }
+
+    if (value === 'battle_bel') {
+      this.closeDialogue();
+      this.battleUI?.start(this.story.getBelRivalEncounter());
+      return;
+    }
+
+    if (value === 'battle_n') {
+      this.closeDialogue();
+      this.battleUI?.start(this.story.getNTerracotaEncounter());
+      return;
+    }
+
+    if (value === 'heal_yes') {
+      this.story.healParty();
+      this.story.getState().flags.healedAtCenter = true;
+      this.saveGame(false);
+      this.openDialogueSequence({
+        pages: [
+          {
+            speaker: 'Enfermera Joy',
+            text: '¡Listo! Tus Pokémon están completamente recuperados. ¡Esperamos verte pronto!',
+          },
+        ],
+      });
+      return;
+    }
+
+    this.closeDialogue();
+  }
+
+  chooseStarter(starterKey) {
+    const mon = this.story.chooseStarter(starterKey);
+    if (mon) {
+      this.battleUI?.setParty(this.story.getParty());
+      this._renderPartyHud();
+      this.ui?.refreshStoryUI();
+      this.showToast(`¡${mon.name} se ha unido a tu equipo!`, 2400);
+    }
+    return mon;
   }
 
   closeDialogue() {
@@ -439,16 +820,44 @@ class RunnerApp {
     }
     this.dialogueOpen = false;
     this._activeDialogue = null;
+    this._dialogueQueue = null;
+    this._dialoguePageIdx = 0;
     this.elDialogueBox?.classList.add('hidden');
-    if (!this._hintsHiddenManually) {
-      this.elHudControls?.classList.remove('hidden');
+    this.elDialogueChoices?.classList.add('hidden');
+  }
+
+  saveGame(showFeedback = true) {
+    const st = this.physics?.getState();
+    const pos = st
+      ? {
+          matrixId: this.streamer?.getActiveMatrixId() ?? 0,
+          mx: st.mx,
+          my: st.my,
+          tileX: st.tileX,
+          tileY: st.tileY,
+          facing: st.facing || 'south',
+        }
+      : null;
+    const ok = this.story.save(pos);
+    if (showFeedback) {
+      this.showToast(ok ? 'Partida guardada correctamente.' : 'No se pudo guardar la partida.', 2000);
     }
+    return ok;
+  }
+
+  resetSave() {
+    this.story.reset();
+    this.battleUI?.setParty(this.story.getParty());
+    this._renderPartyHud();
+    this._updateStoryHudCounters();
+    this.ui?.refreshStoryUI();
+    this.showToast('Partida reiniciada.', 2000);
   }
 
   applyHDSettings(partial) {
     if (!this.renderer) return;
     this.renderer.setHDSettings(partial);
-    this._updateEnvHud();
+    this._updateStoryHudCounters();
     this.ui?.syncSettings(this.renderer.getHDSettings(), this.physics?.getState().noclip ?? false);
   }
 
@@ -463,14 +872,11 @@ class RunnerApp {
     this.elNoclipTag?.classList.toggle('hidden', !enabled);
   }
 
-  _updateEnvHud() {
-    const settings = this.renderer?.getHDSettings();
-    if (!settings) return;
-    const tod = settings.timeOfDay || 'day';
-    const season = settings.season || 'spring';
-    if (this.elTodLabel) this.elTodLabel.textContent = TOD_LABELS[tod] || tod;
-    if (this.elSeasonLabel) this.elSeasonLabel.textContent = SEASON_LABELS[season] || season;
-    if (this.elTodIcon) this.elTodIcon.innerHTML = TOD_ICONS[tod] || TOD_ICONS.day;
+  _updateStoryHudCounters() {
+    const seasonKey = this.renderer?.getHDSettings()?.season || 'spring';
+    const seasonLabel = SEASON_LABELS[seasonKey] || 'Primavera';
+    this._setHudText(this.elClock, 'clock', this.story.getClockString(seasonLabel));
+    this._setHudText(this.elMoney, 'money', `$${this.story.getState().money ?? 3000}`);
   }
 
   async _withWarpFade(fn) {
@@ -505,7 +911,6 @@ class RunnerApp {
       const rawTileX = dest.tileX ?? dest.tile_x;
       const rawTileY = dest.tileY ?? dest.tile_y;
 
-      // Save overworld position if leaving Matrix 0
       if ((this.streamer.getActiveMatrixId() ?? 0) === 0 && targetMatrix !== 0) {
         const st = this.physics.getState();
         this.lastOverworldPos = { mx: st.mx, my: st.my, tileX: st.tileX, tileY: st.tileY };
@@ -534,7 +939,6 @@ class RunnerApp {
         const ty = rawTileY ?? walkable?.tileY ?? 16;
         this.physics.teleportTo(mx, my, tx, ty, 'south');
       } else {
-        // Interior / alternate matrix (e.g. Ciudad Porcelana M8, Cueva Electrorroca M23)
         const mx = rawMx ?? 0;
         const my = rawMy ?? 0;
         await this.streamer.loadMatrix(targetMatrix, mx, my);
@@ -547,7 +951,7 @@ class RunnerApp {
       }
     });
 
-    this.showToast(`Teletransporte: ${label}`);
+    this.showToast(`Viaje rápido: ${label}`);
   }
 
   async handleWarp(warp) {
@@ -564,7 +968,12 @@ class RunnerApp {
     const destMatrix = warp.dest_matrix_id ?? warp.dest_matrix ?? zone?.matrix_id ?? (currentMatrix === 0 ? 1 : 0);
     const destName = warp.dest_location_name || warp.dest_name || zone?.location_name || zone?.name || `Zona #${destHeader ?? '?'}`;
 
-    // If returning from interior to Matrix 0 without explicit coords, restore lastOverworldPos
+    // Shared Pokémon Center exit warps point to header 0 / dynamic return matrix
+    if (currentMatrix === 13 && (destHeader === 0 || destHeader === undefined || destHeader === null)) {
+      await this.returnToOverworld();
+      return;
+    }
+
     if (
       destMatrix === 0 &&
       currentMatrix !== 0 &&
@@ -639,10 +1048,7 @@ class RunnerApp {
 
     this._setHudText(this.elZoneName, 'zoneName', zoneInfo?.locationName || 'Teselia');
     const matId = zoneInfo?.matrixId ?? this.streamer.getActiveMatrixId() ?? 0;
-    this._setHudText(this.elZoneBadge, 'zoneBadge', matId === 0 ? 'Teselia' : `Interior M${matId}`);
-    this._setHudText(this.elCoords, 'coords', `X: ${st.tileX}, Y: ${st.tileY}`);
-    const cid = zoneInfo?.chunkId;
-    this._setHudText(this.elChunk, 'chunk', cid !== null && cid !== undefined ? `Chunk #${cid}` : 'Chunk --');
+    this._setHudText(this.elZoneScope, 'zoneScope', matId === 0 ? 'Exterior' : 'Interior');
 
     this.ui?.updatePlayerState(st, zoneInfo);
   }
@@ -653,6 +1059,8 @@ class RunnerApp {
     const rawDt = Math.max(0, (now - this._lastFrameTime) / 1000);
     this._lastFrameTime = now;
     const clampedDt = Math.min(rawDt, 0.05);
+
+    this.story.tickPlayTime(clampedDt);
 
     if (!this.isTransitioning && !this.battleUI?.isActive && this.physics && this.renderer) {
       this._accumulator += clampedDt;
@@ -682,7 +1090,6 @@ class RunnerApp {
       this.renderer.render(Math.max(0.001, clampedDt), playerState, npcStates);
     }
 
-    // Accumulate FPS every frame, flush DOM updates at max 10 Hz (100 ms interval)
     this._fpsFrames++;
     this._fpsAccum += Math.min(rawDt, 0.25);
 
@@ -690,7 +1097,6 @@ class RunnerApp {
       this._lastHudUpdateMs = now;
 
       if (playerState) {
-        this._setHudText(this.elCoords, 'coords', `X: ${playerState.tileX}, Y: ${playerState.tileY}`);
         const zoneInfo = this.streamer?.getCurrentZoneInfo(playerState.x, playerState.z);
         if (zoneInfo && zoneInfo.chunkId !== this.lastHudChunkId) {
           this.lastHudChunkId = zoneInfo.chunkId;
@@ -705,6 +1111,11 @@ class RunnerApp {
         this._setHudText(this.elFps, 'fps', `${fps} FPS`);
         this._fpsFrames = 0;
         this._fpsAccum = 0;
+      }
+
+      if (now - this._lastClockUpdateMs >= 10000) {
+        this._lastClockUpdateMs = now;
+        this._updateStoryHudCounters();
       }
     }
   }
@@ -721,9 +1132,8 @@ class RunnerApp {
     const isCave = zName.includes('cueva') || zName.includes('monte') || zName.includes('calle victoria');
     if (!st.inTallGrass && !isCave) return;
 
-    // Roll ~14% encounter chance after 3-step cooldown
     if (this.stepsSinceBattle >= 3 && Math.random() < 0.14) {
-      this.triggerWildEncounter('grass');
+      this.triggerWildEncounter(isCave ? 'cave' : 'grass');
     }
   }
 
@@ -731,6 +1141,7 @@ class RunnerApp {
     if (this._encounterPending || this.battleUI?.isActive) return;
     this._encounterPending = true;
     this.closeDialogue();
+    this._hidePartyTooltip();
     this.physics?.clearInputs();
 
     try {
@@ -740,7 +1151,6 @@ class RunnerApp {
       const seasonMap = { spring: 0, summer: 1, autumn: 2, winter: 3 };
       const seasonIdx = seasonMap[this.renderer?.getHDSettings()?.season] ?? 0;
 
-      // Crisp encounter flash
       this.elEncounterFlash?.classList.add('active');
       const wildPromise = fetchJson(
         `/api/battle/wild?header_id=${encodeURIComponent(headerId)}&terrain=${encodeURIComponent(terrain)}&season=${seasonIdx}`
@@ -773,6 +1183,7 @@ class RunnerApp {
       npcManager: this.npcManager,
       physics: this.physics,
       renderer: this.renderer,
+      story: this.story,
       ui: this.ui,
       battleUI: this.battleUI,
       get ready() {
@@ -796,15 +1207,20 @@ class RunnerApp {
           streamerStats: this.streamer?.getStats() || null,
           secondScreenOpen: Boolean(this.ui?.isOpen),
           battle: this.battleUI?.getState() || { active: false },
+          story: this.story.getState(),
           errors: this.errors,
         };
       },
       interactNpc: () => this.interactNpc(),
       closeDialogue: () => this.closeDialogue(),
+      openStarterPrompt: () => this.openStarterPrompt(),
+      chooseStarter: (key) => this.chooseStarter(key),
+      saveGame: () => this.saveGame(true),
+      getStoryState: () => this.story.getState(),
       fastTravel: (dest) => this.fastTravel(dest),
       triggerWarp: (warp) => this.handleWarp(warp),
       returnToOverworld: () => this.returnToOverworld(),
-      toggleSecondScreen: () => this.ui?.toggle(),
+      toggleSecondScreen: (tab = 'home') => this.ui?.toggle(tab),
       setHDSettings: (opts) => this.applyHDSettings(opts),
       setNoclip: (val) => this.setNoclip(val),
       triggerWildEncounter: (terrain = 'grass') => this.triggerWildEncounter(terrain),

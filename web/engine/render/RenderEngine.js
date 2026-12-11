@@ -12,13 +12,13 @@
  */
 
 import * as THREE from '../../vendor/three-diorama.js';
-import { HALF_CHUNK, TILE_SIZE, GRID_SIZE } from '../streamer.js';
+import { HALF_CHUNK, TILE_SIZE } from '../streamer.js';
 import { elevationToWorldY } from '../physics.js';
 import { LightingRig } from './LightingRig.js';
 import { PostFXPipeline } from './PostFXPipeline.js';
 import { CameraRig } from './CameraRig.js';
 import { MaterialFactory } from './MaterialFactory.js';
-import { GrassInstancer } from './GrassInstancer.js';
+import { OverworldSpriteSystem } from './OverworldSpriteSystem.js';
 import { CharacterSystem } from './CharacterSystem.js';
 
 const CAVE_NAME_REGEX = /(cave|cueva|cavern|tunnel|electrorroca|chargestone|wellspring|mistralton|twist|relic|abyssal|clay|seaside|reversal|victory|mine|ruin)/i;
@@ -35,32 +35,6 @@ function resolveBuildingRotationRad(b) {
   return 0;
 }
 
-function createFallbackSpriteTexture(capColor, jacketColor) {
-  const fw = 16;
-  const fh = 24;
-  const canvas = document.createElement('canvas');
-  canvas.width = fw;
-  canvas.height = fh;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#161b26';
-  ctx.fillRect(3, 2, 10, 18);
-  ctx.fillStyle = capColor;
-  ctx.fillRect(4, 2, 8, 4);
-  ctx.fillStyle = '#f6d2b4';
-  ctx.fillRect(4, 6, 8, 5);
-  ctx.fillStyle = jacketColor;
-  ctx.fillRect(4, 11, 8, 7);
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(4, 18, 3, 4);
-  ctx.fillRect(9, 18, 3, 4);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 // ---------------------------------------------------------------------------
 // RenderEngine Class
 // ---------------------------------------------------------------------------
@@ -73,21 +47,21 @@ export class RenderEngine {
     THREE.ColorManagement.enabled = true;
 
     this.settings = {
-      visualStyle: 'natural', // natural | crisp | classic
-      timeOfDay: 'day',       // morning | day | sunset | night | auto
-      season: 'spring',       // spring | summer | autumn | winter
+      visualStyle: 'native',   // native (Authentic DS Pixel-Art) | diorama
+      timeOfDay: 'day',        // morning | day | sunset | night | auto
+      season: 'spring',        // spring | summer | autumn | winter
       showBuildings: true,
-      enableShadows: true,
+      enableShadows: false,
       animatedWater: true,
       enableFog: true,
-      enableBloom: true,
-      enableTiltShift: true,
-      enableAO: true,
-      characters3D: true,
+      enableBloom: false,
+      enableTiltShift: false,
+      enableAO: false,
+      characters3D: false,     // false = real ROM pixel-art OverworldSpriteSystem
       showCollisionOverlay: false,
-      cameraMode: 'classic',  // classic | free | topdown
+      cameraMode: 'classic',   // classic | free | topdown
       cameraZoom: 1.0,
-      pixelFilter: 'sharp',   // sharp | nearest | linear
+      pixelFilter: 'nearest',  // nearest (crisp pixel-art)
     };
 
     this.renderer = null;
@@ -96,8 +70,9 @@ export class RenderEngine {
     this.lightingRig = null;
     this.postFX = null;
     this.materialFactory = null;
-    this.grassInstancer = null;
+    this.overworldSprites = null;
     this.maxAniso = 1;
+    this._playerSpriteId = 0;
 
     // Scene Graph Groups
     this.worldGroup = new THREE.Group();
@@ -111,14 +86,8 @@ export class RenderEngine {
     this._initialBootComplete = false;
     this._pendingUploadCount = 0;
 
-    // Expressive 3D Character System (delegated to CharacterSystem.js)
+    // Optional 3D Character System (lazy-created only if user enables characters3D)
     this.characterSystem = null;
-
-    // Fallback 2.5D Sprite Resources
-    this._fallbackGroup = new THREE.Group();
-    this._playerSpriteMat = null;
-    this._npcSpriteMat = null;
-    this._spriteGeo = null;
 
     // Building loading placeholder resources
     this._placeholderGeo = null;
@@ -152,76 +121,57 @@ export class RenderEngine {
       stencil: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.NoToneMapping; // AgX handled in PostFXPipeline
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.shadowMap.enabled = false;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.info.autoReset = false;
 
-    this.maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy() || 1);
+    this.maxAniso = 1;
 
     this.scene = new THREE.Scene();
     this.scene.add(this.worldGroup);
     this.scene.add(this.buildingsGroup);
     this.scene.add(this.characterGroup);
     this.scene.add(this.overlayGroup);
-    this.characterGroup.add(this._fallbackGroup);
-    this._fallbackGroup.visible = false;
 
     const cssW = Math.max(1, this.canvas.clientWidth || window.innerWidth || 1280);
     const cssH = Math.max(1, this.canvas.clientHeight || window.innerHeight || 800);
 
     this.cameraRig = new CameraRig(cssW / cssH);
     this.lightingRig = new LightingRig(this.scene);
-    this.postFX = new PostFXPipeline(this.renderer, this.scene, this.cameraRig.camera);
     this.materialFactory = new MaterialFactory(this.maxAniso, this.settings);
-    this.grassInstancer = new GrassInstancer(this.materialFactory.sharedUniforms);
-    this.scene.add(this.grassInstancer.group);
+    this.overworldSprites = new OverworldSpriteSystem(this.characterGroup);
+    this.overworldSprites.setPlayerSpriteId(this._playerSpriteId);
 
     this._initSharedAssets();
     this.resize();
-    this._syncPostFXOptions(false);
     return this;
   }
 
   _initSharedAssets() {
-    this.characterSystem = new CharacterSystem(
-      this.materialFactory.sharedUniforms,
-      this.characterGroup
-    );
-
     this._placeholderGeo = new THREE.BoxGeometry(28, 28, 28);
     this._placeholderGeo.translate(0, 14, 0);
-    this._placeholderMat = new THREE.MeshStandardMaterial({
+    this._placeholderMat = new THREE.MeshLambertMaterial({
       color: 0x6ba8f2,
-      roughness: 0.85,
-      metalness: 0.0,
       transparent: true,
       opacity: 0.35,
       depthWrite: false,
     });
+  }
 
-    this._spriteGeo = new THREE.PlaneGeometry(1, 1);
-    this._spriteGeo.translate(0, 0.5, 0);
-    this._playerSpriteMat = new THREE.MeshBasicMaterial({
-      map: createFallbackSpriteTexture('#dc2626', '#2563eb'),
-      transparent: true,
-      alphaTest: 0.1,
-      side: THREE.DoubleSide,
-    });
-    this._npcSpriteMat = new THREE.MeshBasicMaterial({
-      map: createFallbackSpriteTexture('#0f766e', '#f59e0b'),
-      transparent: true,
-      alphaTest: 0.1,
-      side: THREE.DoubleSide,
-    });
+  setPlayerSpriteId(spriteId) {
+    const id = Number.isFinite(Number(spriteId)) ? Math.max(0, Math.floor(Number(spriteId))) : 0;
+    this._playerSpriteId = id;
+    this.overworldSprites?.setPlayerSpriteId(id);
   }
 
   resize() {
     if (!this.renderer || !this.canvas) return;
     const cssW = Math.max(1, this.canvas.clientWidth || window.innerWidth);
     const cssH = Math.max(1, this.canvas.clientHeight || window.innerHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(cssW, cssH, false);
     this.cameraRig?.setAspect(cssW, cssH);
     this.postFX?.setSize(cssW, cssH);
   }
@@ -231,10 +181,11 @@ export class RenderEngine {
     if (opts.cameraZoom !== undefined) {
       this.settings.cameraZoom = Math.max(0.45, Math.min(2.6, Number(opts.cameraZoom) || 1.0));
     }
-    if (opts.visualStyle === 'classic' && opts.pixelFilter === undefined) {
+    if (opts.visualStyle === 'native' || opts.visualStyle === 'classic') {
       this.settings.pixelFilter = 'nearest';
-    } else if (opts.visualStyle === 'natural' && opts.pixelFilter === undefined) {
-      this.settings.pixelFilter = 'sharp';
+    }
+    if (this.renderer) {
+      this.renderer.shadowMap.enabled = Boolean(this.settings.enableShadows && this.settings.visualStyle !== 'native');
     }
 
     this.materialFactory?.setSettings(this.settings);
@@ -263,6 +214,18 @@ export class RenderEngine {
 
   getCameraYaw() {
     return this.cameraRig ? this.cameraRig.getYaw(this.settings.cameraMode) : 0;
+  }
+
+  getCameraPitch() {
+    return this.cameraRig ? this.cameraRig.getPitch() : 0.92;
+  }
+
+  getChunkGroundY(mx, my, tx, ty) {
+    if (!this.streamer) return 0;
+    const ch = this.streamer.getChunkAtMatrix(mx, my);
+    const tile = this.streamer.getTileAt(mx, my, tx, ty);
+    if (!tile) return 0;
+    return elevationToWorldY(tile.elevation, ch, tx, ty);
   }
 
   attachCameraControls(element) {
@@ -471,9 +434,6 @@ export class RenderEngine {
     }
     this.worldGroup.add(terrainGroup);
 
-    // Populate single-draw-call 3D instanced tall grass for this chunk
-    this.grassInstancer?.addChunk(chunk.key, chunk);
-
     const buildingGroup = new THREE.Group();
     this.buildingsGroup.add(buildingGroup);
 
@@ -653,7 +613,6 @@ export class RenderEngine {
 
   _disposeChunkRecord(rec) {
     if (!rec) return;
-    this.grassInstancer?.removeChunk(rec.key);
     this.worldGroup.remove(rec.terrainGroup);
     rec.terrainGroup?.clear();
     for (const entry of rec.entries) {
@@ -714,74 +673,41 @@ export class RenderEngine {
   }
 
   // -------------------------------------------------------------------------
-  // Expressive 3D Chibi Characters (delegated to CharacterSystem)
+  // Authentic Gen 5 Pixel-Art Overworld Sprites (or optional 3D Characters)
   // -------------------------------------------------------------------------
 
   _updateCharacters(dt, playerState, activeChunks, npcStates = null) {
     const use3D = Boolean(this.settings.characters3D);
-    this._fallbackGroup.visible = !use3D;
-    this.characterSystem?.setVisible(use3D);
 
-    if (!use3D) {
-      return this._updateFallback25DSprites(playerState, activeChunks, npcStates);
+    if (use3D) {
+      if (!this.characterSystem) {
+        this.characterSystem = new CharacterSystem(
+          this.materialFactory.sharedUniforms,
+          this.characterGroup
+        );
+      }
+      this.overworldSprites?.setVisible(false);
+      this.characterSystem.setVisible(true);
+      return this.characterSystem.update(dt, playerState, npcStates, activeChunks);
     }
 
-    return this.characterSystem
-      ? this.characterSystem.update(dt, playerState, npcStates, activeChunks)
-      : 0;
-  }
-
-  _updateFallback25DSprites(playerState, activeChunks, npcStates = null) {
-    while (this._fallbackGroup.children.length > 0) {
-      this._fallbackGroup.remove(this._fallbackGroup.children[0]);
-    }
-
-    let count = 0;
-    const camYaw = this.getCameraYaw();
-    const addBillboard = (x, y, z, w, h, mat) => {
-      const m = new THREE.Mesh(this._spriteGeo, mat);
-      m.position.set(x, y + 0.4, z);
-      m.scale.set(w, h, 1);
-      m.rotation.y = camYaw;
-      this._fallbackGroup.add(m);
-      count++;
-    };
-
-    if (playerState) {
-      addBillboard(
-        playerState.x,
-        playerState.y + (playerState.jumpHeight || 0),
-        playerState.z,
-        19,
-        28,
-        this._playerSpriteMat
-      );
-    }
-
+    this.characterSystem?.setVisible(false);
+    this.overworldSprites?.setVisible(true);
     if (Array.isArray(npcStates)) {
-      for (const npc of npcStates) {
-        addBillboard(npc.x, npc.y, npc.z, 18, 27, this._npcSpriteMat);
-      }
-      return count;
-    }
-
-    for (const chunk of activeChunks) {
-      const npcs = chunk.events && Array.isArray(chunk.events.npcs) ? chunk.events.npcs : [];
-      for (const npc of npcs) {
-        if (!chunk.isInterior && npc.matrix_x !== undefined && (npc.matrix_x !== chunk.mx || npc.matrix_y !== chunk.my)) continue;
-        const localTx = npc.local_x !== undefined ? npc.local_x : ((npc.x % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
-        const localTy = npc.local_y !== undefined ? npc.local_y : ((npc.y % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
-        const nwx = chunk.worldX - HALF_CHUNK + (localTx + 0.5) * TILE_SIZE;
-        const nwz = chunk.worldZ - HALF_CHUNK + (localTy + 0.5) * TILE_SIZE;
-        const elevInput =
-          npc.elevation_raw === 0 || npc.elevation === 0
-            ? 0
-            : (npc.elevation_raw ?? npc.elevation ?? 0);
-        const nwy = elevationToWorldY(elevInput, chunk, localTx, localTy);
-        addBillboard(nwx, nwy, nwz, 18, 27, this._npcSpriteMat);
+      for (let i = 0; i < npcStates.length; i++) {
+        const npc = npcStates[i];
+        if (npc && (typeof npc.y !== 'number' || !Number.isFinite(npc.y))) {
+          if (npc.mx !== undefined && npc.my !== undefined && npc.tx !== undefined && npc.ty !== undefined) {
+            npc.y = this.getChunkGroundY(npc.mx, npc.my, npc.tx, npc.ty);
+          }
+        }
       }
     }
-    return count;
+    const camYaw = this.getCameraYaw();
+    const camPitch = this.getCameraPitch();
+    return this.overworldSprites
+      ? this.overworldSprites.update(dt, playerState, npcStates, activeChunks, camYaw, camPitch)
+      : 0;
   }
 
   // -------------------------------------------------------------------------
@@ -820,7 +746,7 @@ export class RenderEngine {
   }
 
   render(dt, playerState, npcStates = null) {
-    if (!this.renderer || !this.postFX) return this._stats;
+    if (!this.renderer) return this._stats;
 
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.1);
     this._elapsed += clampedDt;
@@ -837,15 +763,12 @@ export class RenderEngine {
     const inInterior = this._isInteriorActive(activeChunks);
     const isCave = this._isCaveActive(activeChunks);
 
-    // 1. Reconcile streamed world chunks, buildings & 3D instanced grass (time-sliced GPU uploads)
+    // 1. Reconcile streamed world chunks & buildings (time-sliced GPU uploads)
     this._syncActiveChunks(activeChunks, playerState);
     this.buildingsGroup.visible = Boolean(this.settings.showBuildings);
     this.overlayGroup.visible = Boolean(this.settings.showCollisionOverlay);
 
-    // 2. Update expressive 3D characters, NPCs & running dust particles
-    const charsRendered = this._updateCharacters(clampedDt, playerState, activeChunks, npcStates);
-
-    // 3. Update CameraRig with smooth exponential damping & indoor framing
+    // 2. Update CameraRig with smooth exponential damping & authentic Gen 5 DS framing
     this.cameraRig.update(clampedDt, playerState, {
       cameraMode: this.settings.cameraMode,
       cameraZoom: this.settings.cameraZoom,
@@ -853,7 +776,10 @@ export class RenderEngine {
       activeChunks,
     });
 
-    // 4. Update LightingRig (sky, fog, hemisphere bounce, texel-snapped shadow frustum)
+    // 3. Update authentic pixel-art overworld sprites (player + NPCs, camera-relative facing)
+    const charsRendered = this._updateCharacters(clampedDt, playerState, activeChunks, npcStates);
+
+    // 4. Update LightingRig (Gen 5 time-of-day tinting, sky dome, fog, crisp indoor dark backdrop)
     this.lightingRig.update(clampedDt, {
       timeOfDay: this.settings.timeOfDay,
       season: this.settings.season,
@@ -867,7 +793,7 @@ export class RenderEngine {
       cameraPos: this.cameraRig.camera.position,
     });
 
-    // 5. Update diorama shader uniforms, water ripples, night/cave emissive glow & 3D grass
+    // 5. Update animated water UV scroll & night window emissive glow
     const lightingState = {
       timeOfDay: this.settings.timeOfDay,
       inInterior,
@@ -882,12 +808,19 @@ export class RenderEngine {
       animatedWater: this.settings.animatedWater,
     };
     this.materialFactory?.update(clampedDt, lightingState, this.settings.season);
-    this.grassInstancer?.update(this._elapsed, playerState, this.settings.season, lightingState);
 
-    // 6. Sync PostFX options & execute HDR Linear Render + N8AO + Bloom + Tilt-Shift + AgX + SMAA
-    this._syncPostFXOptions(inInterior);
+    // 6. Direct Crisp Fullscreen Render (bypasses N8AO/Bloom/TiltShift in default 'native' mode)
     this.renderer.info.reset();
-    this.postFX.render(clampedDt);
+    if (this.settings.visualStyle === 'native') {
+      this.renderer.render(this.scene, this.cameraRig.camera);
+    } else {
+      if (!this.postFX) {
+        this.postFX = new PostFXPipeline(this.renderer, this.scene, this.cameraRig.camera);
+        this.resize();
+      }
+      this._syncPostFXOptions(inInterior);
+      this.postFX.render(clampedDt);
+    }
 
     // 7. Collect telemetry stats
     let chunksRendered = 0;
@@ -900,6 +833,7 @@ export class RenderEngine {
     }
 
     const texturesLoaded = this.materialFactory ? this.materialFactory.getLoadedTextureCount() : 0;
+    const overworldSpritesLoaded = this.overworldSprites ? this.overworldSprites.getLoadedSheetCount() : 0;
     const memInfo = this.renderer.info.memory || { geometries: 0, textures: 0 };
 
     this._stats = {
@@ -908,6 +842,7 @@ export class RenderEngine {
       chunksRendered,
       buildingsRendered,
       characters3DRendered: charsRendered,
+      overworldSpritesLoaded,
       texturesLoaded,
       geometries: memInfo.geometries || 0,
       textures: memInfo.textures || 0,
@@ -925,6 +860,7 @@ export class RenderEngine {
     this.cameraRig?.dispose();
     this.lightingRig?.dispose();
     this.postFX?.dispose();
+    this.postFX = null;
 
     for (const rec of this._chunkRecords.values()) {
       this._disposeChunkRecord(rec);
@@ -936,21 +872,17 @@ export class RenderEngine {
     }
     this._buildingTemplates.clear();
 
+    this.overworldSprites?.dispose();
+    this.overworldSprites = null;
+
     this.characterSystem?.dispose();
     this.characterSystem = null;
 
-    this.grassInstancer?.dispose();
-    this.grassInstancer = null;
     this.materialFactory?.dispose();
     this.materialFactory = null;
 
     this._placeholderGeo?.dispose();
     this._placeholderMat?.dispose();
-    this._spriteGeo?.dispose();
-    this._playerSpriteMat?.map?.dispose();
-    this._playerSpriteMat?.dispose();
-    this._npcSpriteMat?.map?.dispose();
-    this._npcSpriteMat?.dispose();
 
     this.renderer?.dispose();
     this.renderer = null;

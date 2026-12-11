@@ -42,23 +42,28 @@ function isDoorBehavior(beh) {
  * @returns {number}
  */
 export function elevationToWorldY(elevation, chunk = null, tx = null, ty = null) {
-  let raw = elevation;
-  if (
-    (raw === undefined || raw === null || raw === 0 || raw === 0xffff) &&
-    chunk &&
-    chunk.tileGrid &&
-    tx !== null &&
-    ty !== null
-  ) {
-    const w = (chunk.data && chunk.data.width) || GRID_SIZE;
-    const h = (chunk.data && chunk.data.height) || GRID_SIZE;
-    const ix = Math.floor(tx);
-    const iy = Math.floor(ty);
-    if (ix >= 0 && ix < w && iy >= 0 && iy < h) {
-      const tile = chunk.tileGrid[iy * w + ix];
-      if (tile && tile.elevation !== undefined && tile.elevation !== null && tile.elevation !== 0xffff) {
-        raw = tile.elevation;
+  let tile = null;
+  if (chunk && tx !== null && tx !== undefined && ty !== null && ty !== undefined) {
+    if (typeof chunk.getTile === 'function') {
+      tile = chunk.getTile(tx, ty);
+    } else if (chunk.tileGrid) {
+      const w = (chunk.data && chunk.data.width) || GRID_SIZE;
+      const h = (chunk.data && chunk.data.height) || GRID_SIZE;
+      const ix = Math.floor(tx);
+      const iy = Math.floor(ty);
+      if (ix >= 0 && ix < w && iy >= 0 && iy < h) {
+        tile = chunk.tileGrid[iy * w + ix] || null;
       }
+    }
+    if (tile && typeof tile.ground_y === 'number' && Number.isFinite(tile.ground_y)) {
+      return tile.ground_y;
+    }
+  }
+
+  let raw = elevation;
+  if ((raw === undefined || raw === null || raw === 0 || raw === 0xffff) && tile) {
+    if (tile.elevation !== undefined && tile.elevation !== null && tile.elevation !== 0xffff) {
+      raw = tile.elevation;
     }
   }
 
@@ -245,7 +250,7 @@ export class OverworldPhysics {
     this.isJumping = false;
     this.jumpHeight = 0;
     this.inTallGrass = !!(tile && TALL_GRASS_BEHAVIORS.has(tile.behavior));
-    this._warpCooldown = 1.0;
+    this._warpCooldown = 0.65;
     this._accumulator = 0;
 
     this.syncPrevToCurr();
@@ -521,6 +526,19 @@ export class OverworldPhysics {
         this.isJumping = false;
         this.jumpHeight = 0;
       }
+
+      if (!this._moveActive) {
+        const ch = this.streamer.getChunkAtMatrix(this.mx, this.my);
+        const tile = this.streamer.getTileAt(this.mx, this.my, this.tileX, this.tileY);
+        if (tile) {
+          const groundY = elevationToWorldY(tile.elevation, ch, this.tileX, this.tileY);
+          if (Math.abs(groundY - this.y) > 0.01) {
+            this.y += (groundY - this.y) * Math.min(1.0, fixedDt * 18.0);
+          } else {
+            this.y = groundY;
+          }
+        }
+      }
     }
 
     return this._syncStateSnapshot(this._currState);
@@ -578,6 +596,17 @@ export class OverworldPhysics {
   _tryStartStep(dir) {
     const delta = DIR_DELTAS[dir];
     const next = this._offsetTile(this.mx, this.my, this.tileX, this.tileY, delta.dx, delta.dy, this._offsetScratch);
+
+    // Check door/location warps BEFORE blocking on !tile.walkable
+    // (Gen 5 building doors frequently have collision=129 / walkable=false on the warp tile)
+    const nextWarp = this._findWarpAt(next.mx, next.my, next.tileX, next.tileY);
+    if (nextWarp && this._warpCooldown <= 0 && this.onWarp) {
+      this._warpCooldown = 0.65;
+      this.isMoving = false;
+      this.onWarp(nextWarp, this._syncStateSnapshot(this._currState));
+      return;
+    }
+
     const check = this._canWalkInto(next.mx, next.my, next.tileX, next.tileY, dir);
 
     if (!check.allowed) {
@@ -748,61 +777,102 @@ export class OverworldPhysics {
     }
   }
 
-  _checkWarpTrigger(tile) {
-    if (this._warpCooldown > 0 || !this.onWarp) return;
-    const ch = this.streamer.getChunkAtMatrix(this.mx, this.my);
+  _isValidWarp(warp) {
+    return Boolean(warp && (warp.dest_chunk_id != null || warp.dest_header_id != null));
+  }
+
+  _matchWarpInChunk(ch, mx, my, tx, ty, globalOnly = false) {
     if (!ch || !ch.events || !Array.isArray(ch.events.warps) || ch.events.warps.length === 0) {
-      return;
+      return null;
     }
 
-    const globalX = this.mx * GRID_SIZE + this.tileX;
-    const globalY = this.my * GRID_SIZE + this.tileY;
+    const globalX = mx * GRID_SIZE + tx;
+    const globalY = my * GRID_SIZE + ty;
+    const isSingleCellInterior = Boolean(
+      ch.isInterior &&
+      this.streamer.activeMatrix &&
+      this.streamer.activeMatrix.width <= 1 &&
+      this.streamer.activeMatrix.height <= 1
+    );
 
     for (const warp of ch.events.warps) {
+      if (!this._isValidWarp(warp)) continue;
       const w = Math.max(1, warp.width || 1);
       const h = Math.max(1, warp.height || 1);
 
-      const sameChunk =
-        warp.matrix_x === undefined ||
-        ch.isInterior ||
-        (warp.matrix_x === this.mx && warp.matrix_y === this.my);
+      if (!globalOnly) {
+        const sameChunk =
+          warp.matrix_x === undefined ||
+          isSingleCellInterior ||
+          (warp.matrix_x === mx && warp.matrix_y === my);
 
-      const lx = warp.local_x !== undefined ? warp.local_x : warp.x;
-      const ly = warp.local_y !== undefined ? warp.local_y : warp.y;
+        const lx = warp.local_x !== undefined ? warp.local_x : warp.x;
+        const ly = warp.local_y !== undefined ? warp.local_y : warp.y;
 
-      const matchLocal =
-        sameChunk &&
-        this.tileX >= lx && this.tileX < lx + w && this.tileY >= ly && this.tileY < ly + h;
-      const matchGlobal =
-        this.tileX !== undefined &&
-        globalX >= warp.x && globalX < warp.x + w && globalY >= warp.y && globalY < warp.y + h;
-
-      if (matchLocal || matchGlobal) {
-        this._warpCooldown = 1.25;
-        this.onWarp(warp, this._syncStateSnapshot(this._currState));
-        return;
+        if (sameChunk && tx >= lx && tx < lx + w && ty >= ly && ty < ly + h) {
+          return warp;
+        }
       }
+
+      if (
+        typeof warp.x === 'number' &&
+        typeof warp.y === 'number' &&
+        globalX >= warp.x && globalX < warp.x + w &&
+        globalY >= warp.y && globalY < warp.y + h
+      ) {
+        return warp;
+      }
+    }
+    return null;
+  }
+
+  _findWarpAt(mx, my, tx, ty) {
+    const ch = this.streamer.getChunkAtMatrix(mx, my);
+    const found = this._matchWarpInChunk(ch, mx, my, tx, ty, false);
+    if (found) return found;
+
+    if (mx !== this.mx || my !== this.my) {
+      const curCh = this.streamer.getChunkAtMatrix(this.mx, this.my);
+      return this._matchWarpInChunk(curCh, mx, my, tx, ty, true);
+    }
+    return null;
+  }
+
+  _checkWarpTrigger(tile) {
+    if (this._warpCooldown > 0 || !this.onWarp) return;
+    const warp = this._findWarpAt(this.mx, this.my, this.tileX, this.tileY);
+    if (warp) {
+      this._warpCooldown = 0.65;
+      this.onWarp(warp, this._syncStateSnapshot(this._currState));
+      return;
     }
 
     // Secondary proximity check if stepping directly onto a door tile (behavior 0x60..0x6F)
     if (tile && isDoorBehavior(tile.behavior || 0)) {
+      const ch = this.streamer.getChunkAtMatrix(this.mx, this.my);
+      if (!ch || !ch.events || !Array.isArray(ch.events.warps) || ch.events.warps.length === 0) {
+        return;
+      }
+      const globalX = this.mx * GRID_SIZE + this.tileX;
+      const globalY = this.my * GRID_SIZE + this.tileY;
       let nearest = null;
       let bestDist = Infinity;
-      for (const warp of ch.events.warps) {
-        const lx = warp.local_x !== undefined ? warp.local_x : warp.x;
-        const ly = warp.local_y !== undefined ? warp.local_y : warp.y;
+      for (const w of ch.events.warps) {
+        if (!this._isValidWarp(w)) continue;
+        const lx = w.local_x !== undefined ? w.local_x : w.x;
+        const ly = w.local_y !== undefined ? w.local_y : w.y;
         const dxL = Math.abs(lx - this.tileX);
         const dyL = Math.abs(ly - this.tileY);
-        const dxG = Math.abs(warp.x - globalX);
-        const dyG = Math.abs(warp.y - globalY);
+        const dxG = Math.abs(w.x - globalX);
+        const dyG = Math.abs(w.y - globalY);
         const d = Math.min(dxL + dyL, dxG + dyG);
         if (d < bestDist) {
           bestDist = d;
-          nearest = warp;
+          nearest = w;
         }
       }
       if (nearest && bestDist <= 2) {
-        this._warpCooldown = 1.25;
+        this._warpCooldown = 0.65;
         this.onWarp(nearest, this._syncStateSnapshot(this._currState));
       }
     }

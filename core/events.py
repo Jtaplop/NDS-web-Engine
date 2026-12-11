@@ -556,6 +556,7 @@ class EventsStore:
             dest_my = 0
             dest_lx = 4
             dest_ly = 4
+            dest_contact_dir = 0
             dest_chunk_id: int | None = None
 
             if dest_hdr is not None:
@@ -569,16 +570,26 @@ class EventsStore:
                     dest_my = tw["matrix_y"]
                     dest_lx = tw["local_x"]
                     dest_ly = tw["local_y"]
+                    dest_contact_dir = tw["contact_direction"]
 
                 # Resolve destination chunk_id in dest_matrix_id
                 try:
-                    _hh, mw, mh, cids, _hids = self.maps_store._parse_raw_matrix(dest_matrix_id)
+                    hh, mw, mh, cids, hids = self.maps_store._parse_raw_matrix(dest_matrix_id)
                     if 0 <= dest_mx < mw and 0 <= dest_my < mh:
                         dest_chunk_id = cids[dest_my * mw + dest_mx]
+                    if dest_chunk_id is None and hh:
+                        for idx_c, (c, hi) in enumerate(zip(cids, hids)):
+                            if hi == dhid and c is not None:
+                                dest_chunk_id = c
+                                dest_mx = idx_c % mw
+                                dest_my = idx_c // mw
+                                break
                     if dest_chunk_id is None:
-                        for c in cids:
+                        for idx_c, c in enumerate(cids):
                             if c is not None:
                                 dest_chunk_id = c
+                                dest_mx = idx_c % mw
+                                dest_my = idx_c // mw
                                 break
                 except Exception:
                     dest_chunk_id = None
@@ -593,6 +604,7 @@ class EventsStore:
             item["dest_matrix_y"] = dest_my
             item["dest_local_x"] = dest_lx
             item["dest_local_y"] = dest_ly
+            item["dest_contact_direction"] = dest_contact_dir
             resolved_warps.append(item)
 
         result = {

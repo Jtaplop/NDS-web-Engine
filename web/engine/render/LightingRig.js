@@ -11,74 +11,74 @@ const INTERIOR_SHADOW_HALF_EXTENT = 200.0;
 
 const TIME_PRESETS = {
   morning: {
-    skyTop: [0.24, 0.48, 0.85],
-    skyHorizon: [0.95, 0.74, 0.58],
-    fogColor: [0.88, 0.75, 0.65],
-    sunDir: [0.70, 0.48, 0.52],
-    sunColor: [1.0, 0.86, 0.70],
-    sunIntensity: 2.35,
-    ambientSky: [0.56, 0.64, 0.84],
-    ambientGround: [0.42, 0.34, 0.28],
-    hemiIntensity: 1.25,
-    fillIntensity: 0.35,
-    fogDensity: 0.00046,
+    skyTop: [0.30, 0.56, 0.90],
+    skyHorizon: [0.96, 0.80, 0.64],
+    fogColor: [0.90, 0.80, 0.72],
+    sunDir: [0.68, 0.55, 0.48],
+    sunColor: [1.0, 0.90, 0.78],
+    sunIntensity: 0.46,
+    ambientSky: [0.88, 0.86, 0.94],
+    ambientGround: [0.68, 0.60, 0.52],
+    hemiIntensity: 0.74,
+    fillIntensity: 0.14,
+    fogDensity: 0.00028,
     starFactor: 0.0,
   },
   day: {
-    skyTop: [0.16, 0.48, 0.90],
-    skyHorizon: [0.64, 0.83, 0.98],
-    fogColor: [0.68, 0.84, 0.97],
-    sunDir: [0.42, 0.80, 0.43],
-    sunColor: [1.0, 0.97, 0.91],
-    sunIntensity: 2.65,
-    ambientSky: [0.58, 0.70, 0.92],
-    ambientGround: [0.44, 0.40, 0.32],
-    hemiIntensity: 1.32,
-    fillIntensity: 0.36,
-    fogDensity: 0.00034,
+    skyTop: [0.22, 0.54, 0.94],
+    skyHorizon: [0.68, 0.86, 0.99],
+    fogColor: [0.72, 0.87, 0.98],
+    sunDir: [0.40, 0.82, 0.41],
+    sunColor: [1.0, 0.99, 0.95],
+    sunIntensity: 0.44,
+    ambientSky: [0.94, 0.97, 1.0],
+    ambientGround: [0.76, 0.75, 0.70],
+    hemiIntensity: 0.78,
+    fillIntensity: 0.15,
+    fogDensity: 0.00022,
     starFactor: 0.0,
   },
   sunset: {
-    skyTop: [0.20, 0.19, 0.44],
-    skyHorizon: [0.96, 0.48, 0.26],
-    fogColor: [0.84, 0.49, 0.35],
-    sunDir: [-0.74, 0.35, 0.57],
-    sunColor: [1.0, 0.60, 0.32],
-    sunIntensity: 2.45,
-    ambientSky: [0.56, 0.44, 0.62],
-    ambientGround: [0.36, 0.24, 0.20],
-    hemiIntensity: 1.18,
-    fillIntensity: 0.32,
-    fogDensity: 0.00050,
+    skyTop: [0.22, 0.22, 0.48],
+    skyHorizon: [0.96, 0.52, 0.30],
+    fogColor: [0.86, 0.55, 0.40],
+    sunDir: [-0.70, 0.42, 0.58],
+    sunColor: [1.0, 0.68, 0.42],
+    sunIntensity: 0.50,
+    ambientSky: [0.84, 0.66, 0.74],
+    ambientGround: [0.58, 0.44, 0.38],
+    hemiIntensity: 0.66,
+    fillIntensity: 0.12,
+    fogDensity: 0.00032,
     starFactor: 0.15,
   },
   night: {
-    skyTop: [0.03, 0.06, 0.14],
-    skyHorizon: [0.09, 0.15, 0.28],
-    fogColor: [0.08, 0.13, 0.24],
+    skyTop: [0.04, 0.07, 0.16],
+    skyHorizon: [0.10, 0.17, 0.32],
+    fogColor: [0.09, 0.15, 0.28],
     sunDir: [-0.35, 0.76, -0.54],
-    sunColor: [0.56, 0.72, 1.0],
-    sunIntensity: 1.25,
-    ambientSky: [0.26, 0.36, 0.58],
-    ambientGround: [0.16, 0.18, 0.26],
-    hemiIntensity: 0.92,
-    fillIntensity: 0.24,
-    fogDensity: 0.00056,
+    sunColor: [0.62, 0.78, 1.0],
+    sunIntensity: 0.26,
+    ambientSky: [0.48, 0.58, 0.82],
+    ambientGround: [0.32, 0.36, 0.48],
+    hemiIntensity: 0.52,
+    fillIntensity: 0.10,
+    fogDensity: 0.00036,
     starFactor: 1.0,
   },
 };
 
 const INTERIOR_PRESET = {
-  skyTop: [0.045, 0.058, 0.088],
-  skyHorizon: [0.065, 0.080, 0.115],
-  fogColor: [0.065, 0.080, 0.115],
-  sunDir: [0.26, 0.88, 0.39],
-  sunColor: [1.0, 0.94, 0.85],
-  sunIntensity: 1.45,
-  ambientSky: [0.88, 0.84, 0.78],
-  ambientGround: [0.58, 0.46, 0.38],
-  hemiIntensity: 1.85,
-  fillIntensity: 0.55,
+  skyTop: [0.03, 0.04, 0.06],
+  skyHorizon: [0.03, 0.04, 0.06],
+  fogColor: [0.03, 0.04, 0.06],
+  sunDir: [0.24, 0.90, 0.36],
+  sunColor: [1.0, 0.96, 0.88],
+  sunIntensity: 0.28,
+  ambientSky: [0.98, 0.95, 0.90],
+  ambientGround: [0.76, 0.70, 0.64],
+  hemiIntensity: 0.88,
+  fillIntensity: 0.16,
   fogDensity: 0.0,
   starFactor: 0.0,
 };
@@ -213,7 +213,7 @@ export class LightingRig {
     this.skyDome.renderOrder = -1000;
     this.scene.add(this.skyDome);
 
-    this._interiorBgColor = new THREE.Color().setRGB(0.045, 0.056, 0.082, THREE.SRGBColorSpace);
+    this._interiorBgColor = new THREE.Color().setRGB(0.032, 0.038, 0.055, THREE.SRGBColorSpace);
 
     // Reusable scratch vectors for zero-allocation texel snapping
     this._sunDirVec = new THREE.Vector3();
@@ -266,8 +266,8 @@ export class LightingRig {
     const {
       timeOfDay = 'day',
       season = 'spring',
-      visualStyle = 'natural',
-      enableShadows = true,
+      visualStyle = 'native',
+      enableShadows = false,
       enableFog = true,
       inInterior = false,
       focusX = 0,
@@ -279,15 +279,14 @@ export class LightingRig {
     const preset = this._resolvePreset(dt, timeOfDay, inInterior);
     const sTint = inInterior ? [1, 1, 1] : (SEASON_TINTS[season] || SEASON_TINTS.spring);
 
-    // Classic mode keeps flatter, slightly punchier un-tinted ambient balance
-    const isClassic = visualStyle === 'classic';
+    const isNative = visualStyle === 'native' || visualStyle === 'classic';
 
     this._sunDirVec.set(preset.sunDir[0], preset.sunDir[1], preset.sunDir[2]).normalize();
 
     // Update directional key light
     this.sunLight.color.setRGB(preset.sunColor[0], preset.sunColor[1], preset.sunColor[2], THREE.SRGBColorSpace);
-    this.sunLight.intensity = isClassic ? preset.sunIntensity * 0.72 : preset.sunIntensity;
-    this.sunLight.castShadow = Boolean(enableShadows && !isClassic);
+    this.sunLight.intensity = preset.sunIntensity;
+    this.sunLight.castShadow = Boolean(enableShadows && !isNative);
 
     // Update hemisphere bounce light
     this.hemiLight.color.setRGB(preset.ambientSky[0], preset.ambientSky[1], preset.ambientSky[2], THREE.SRGBColorSpace);
@@ -297,16 +296,16 @@ export class LightingRig {
       preset.ambientGround[2],
       THREE.SRGBColorSpace
     );
-    this.hemiLight.intensity = isClassic ? preset.hemiIntensity * 1.45 : preset.hemiIntensity;
+    this.hemiLight.intensity = preset.hemiIntensity;
 
-    // Update fill light (gentle opposite bounce)
+    // Update fill light (gentle opposite bounce so north walls & rooms stay readable)
     this.fillLight.color.setRGB(
       inInterior ? 1.0 : preset.ambientSky[0],
-      inInterior ? 0.94 : preset.ambientSky[1],
-      inInterior ? 0.86 : preset.ambientSky[2],
+      inInterior ? 0.96 : preset.ambientSky[1],
+      inInterior ? 0.90 : preset.ambientSky[2],
       THREE.SRGBColorSpace
     );
-    this.fillLight.intensity = isClassic ? 0.15 : preset.fillIntensity;
+    this.fillLight.intensity = preset.fillIntensity;
     this.fillLight.target.position.set(focusX, focusY, focusZ);
     this.fillLight.position.set(
       focusX - this._sunDirVec.x * 300,

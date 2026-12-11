@@ -11,17 +11,17 @@ function lerp(a, b, t) {
 
 export class CameraRig {
   constructor(aspect = 16 / 9) {
-    this.camera = new THREE.PerspectiveCamera(33, Math.max(0.1, aspect), 4.0, 3200.0);
-    this.target = new THREE.Vector3(0, 13, 0);
+    this.camera = new THREE.PerspectiveCamera(28, Math.max(0.1, aspect), 4.0, 3200.0);
+    this.target = new THREE.Vector3(0, 12, 0);
 
     this.freeYaw = 0.0;
-    this.freePitch = 0.62;
+    this.freePitch = 0.68;
     this.activeYaw = 0.0;
-    this.activePitch = 0.65;
+    this.activePitch = 0.92;
 
-    this._currentDist = 218.0;
-    this._currentPitch = 0.65;
-    this._currentFov = 33.0;
+    this._currentDist = 245.0;
+    this._currentPitch = 0.92;
+    this._currentFov = 28.0;
     this._initialized = false;
 
     this._dragging = false;
@@ -42,6 +42,10 @@ export class CameraRig {
 
   getYaw(cameraMode = 'classic') {
     return cameraMode === 'free' ? this.freeYaw : 0;
+  }
+
+  getPitch() {
+    return this.activePitch;
   }
 
   attachControls(element, getModeFn, onZoomChange) {
@@ -126,21 +130,21 @@ export class CameraRig {
     let desiredFov;
 
     if (cameraMode === 'topdown') {
-      desiredDist = (inInterior ? 260 : 350) * cameraZoom;
-      desiredPitch = 1.30;
+      desiredDist = (inInterior ? 250 : 340) * cameraZoom;
+      desiredPitch = 1.32;
       desiredYaw = 0;
-      desiredFov = 38;
+      desiredFov = 36;
     } else if (cameraMode === 'free') {
       desiredDist = (inInterior ? 175 : 210) * cameraZoom;
       desiredPitch = this.freePitch;
       desiredYaw = this.freeYaw;
-      desiredFov = 40;
+      desiredFov = 38;
     } else {
-      // Classic Gen 5 tilted miniature perspective — framed cleanly indoors
-      desiredDist = (inInterior ? 196 : 218) * cameraZoom;
-      desiredPitch = inInterior ? 0.72 : 0.65;
+      // Authentic PokeMMO / Gen 5 steeper 2.5D DS camera perspective
+      desiredDist = (inInterior ? 195 : 245) * cameraZoom;
+      desiredPitch = inInterior ? 0.88 : 0.92;
       desiredYaw = 0;
-      desiredFov = inInterior ? 35 : 33;
+      desiredFov = inInterior ? 30 : 28;
     }
 
     let focusX = px;

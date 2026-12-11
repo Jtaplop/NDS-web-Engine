@@ -26,8 +26,10 @@ from core.maps import MapsStore
 from core.moves import MovesStore
 from core.narc import NARCArchive
 from core.nds_rom import NDSRom
+from core.overworld_sprites import OverworldSpritesStore
 from core.pokemon import PokemonStore
 from core.profiles import RomProfile, detect_rom_profile, read_rom_header_info
+from core.scripts import ScriptsStore
 from core.sprites import SpritesStore
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -135,6 +137,141 @@ _FEATURED_PLACES: tuple[dict[str, Any], ...] = (
     },
 )
 
+_STORY_LOCATIONS: dict[str, dict[str, Any]] = {
+    "house_2f": {
+        "id": "house_2f",
+        "name": "Tu Habitación (2ª Planta)",
+        "category": "Interior",
+        "chunk_id": 505,
+        "header_id": 391,
+        "matrix_id": 40,
+        "mx": 0,
+        "my": 0,
+        "tile_x": 5,
+        "tile_y": 5,
+    },
+    "house_1f": {
+        "id": "house_1f",
+        "name": "Casa del Jugador (1ª Planta)",
+        "category": "Interior",
+        "chunk_id": 504,
+        "header_id": 390,
+        "matrix_id": 39,
+        "mx": 0,
+        "my": 0,
+        "tile_x": 6,
+        "tile_y": 7,
+    },
+    "pueblo_arcilla": {
+        "id": "pueblo_arcilla",
+        "name": "Pueblo Arcilla",
+        "category": "Pueblo",
+        "chunk_id": 0,
+        "header_id": 389,
+        "matrix_id": 0,
+        "mx": 24,
+        "my": 23,
+        "tile_x": 15,
+        "tile_y": 15,
+    },
+    "lab_encina": {
+        "id": "lab_encina",
+        "name": "Laboratorio de la Prof.ª Encina",
+        "category": "Interior",
+        "chunk_id": 506,
+        "header_id": 396,
+        "matrix_id": 42,
+        "mx": 0,
+        "my": 0,
+        "tile_x": 7,
+        "tile_y": 7,
+    },
+    "ruta_1": {
+        "id": "ruta_1",
+        "name": "Ruta 1",
+        "category": "Ruta",
+        "chunk_id": 3,
+        "header_id": 317,
+        "matrix_id": 0,
+        "mx": 24,
+        "my": 22,
+        "tile_x": 20,
+        "tile_y": 19,
+    },
+    "pueblo_terracota": {
+        "id": "pueblo_terracota",
+        "name": "Pueblo Terracota",
+        "category": "Pueblo",
+        "chunk_id": 5,
+        "header_id": 397,
+        "matrix_id": 0,
+        "mx": 24,
+        "my": 20,
+        "tile_x": 16,
+        "tile_y": 16,
+    },
+    "pokecenter_terracota": {
+        "id": "pokecenter_terracota",
+        "name": "Centro Pokémon (Pueblo Terracota)",
+        "category": "Interior",
+        "chunk_id": 489,
+        "header_id": 398,
+        "matrix_id": 13,
+        "mx": 0,
+        "my": 0,
+        "tile_x": 6,
+        "tile_y": 10,
+    },
+    "ciudad_gres": {
+        "id": "ciudad_gres",
+        "name": "Ciudad Gres",
+        "category": "Ciudad",
+        "chunk_id": 11,
+        "header_id": 6,
+        "matrix_id": 0,
+        "mx": 23,
+        "my": 18,
+        "tile_x": 17,
+        "tile_y": 16,
+    },
+    "ciudad_porcelana": {
+        "id": "ciudad_porcelana",
+        "name": "Ciudad Porcelana",
+        "category": "Ciudad",
+        "chunk_id": 115,
+        "header_id": 37,
+        "matrix_id": 8,
+        "mx": 0,
+        "my": 0,
+        "tile_x": 17,
+        "tile_y": 13,
+    },
+    "ciudad_mayolica": {
+        "id": "ciudad_mayolica",
+        "name": "Ciudad Mayólica",
+        "category": "Ciudad",
+        "chunk_id": 38,
+        "header_id": 62,
+        "matrix_id": 0,
+        "mx": 12,
+        "my": 13,
+        "tile_x": 16,
+        "tile_y": 21,
+    },
+    "cueva_electrorroca": {
+        "id": "cueva_electrorroca",
+        "name": "Cueva Electrorroca",
+        "category": "Cueva",
+        "chunk_id": 300,
+        "header_id": 195,
+        "matrix_id": 23,
+        "mx": 0,
+        "my": 0,
+        "tile_x": 16,
+        "tile_y": 15,
+    },
+}
+
 _RE_MATRIX = re.compile(r"^/api/matrix/(\d+)$")
 _RE_CHUNK = re.compile(r"^/api/chunk/(\d+)$")
 _RE_CHUNK_MESH = re.compile(r"^/api/chunk/(\d+)/mesh3d$")
@@ -144,6 +281,7 @@ _RE_TEXTURE = re.compile(r"^/api/(?:maps/)?textures/(\d+)/(\d+)\.png$")
 _RE_EVENTS = re.compile(r"^/api/events/(\d+)$")
 _RE_ENCOUNTERS = re.compile(r"^/api/encounters/(\d+)$")
 _RE_SPRITE_PNG = re.compile(r"^/api/sprites/(\d+)/image\.png$")
+_RE_OW_SPRITE_SHEET = re.compile(r"^/api/overworld-sprites/(\d+)/sheet\.png$")
 
 
 def _load_config() -> dict[str, Any]:
@@ -277,9 +415,9 @@ class RunnerBackend:
         self.profile: RomProfile = detect_rom_profile(self.rom)
 
         self.rom_id = compute_rom_id(self.rom)
-        self.cache = DiskCacheManager(self.rom_id)
+        self.cache = DiskCacheManager(self.rom_id, version="native_px_v2")
         self.narc_cache: dict[str, NARCArchive] = {}
-        self.maps = MapsStore(self.rom, narc_cache=self.narc_cache)
+        self.maps = MapsStore(self.rom, narc_cache=self.narc_cache, cache=self.cache)
         self.buildings = BuildingStore(self.rom, profile=self.profile, narc_cache=self.narc_cache)
         self.events = EventsStore(
             self.rom,
@@ -287,6 +425,12 @@ class RunnerBackend:
             profile=self.profile,
             narc_cache=self.narc_cache,
             cache=self.cache,
+        )
+        self.scripts = ScriptsStore(
+            self.rom,
+            self.maps,
+            profile=self.profile,
+            narc_cache=self.narc_cache,
         )
         self.pokemon = PokemonStore(self.rom, narc_cache=self.narc_cache)
         self.moves = MovesStore(self.rom, narc_cache=self.narc_cache)
@@ -299,6 +443,12 @@ class RunnerBackend:
             narc_cache=self.narc_cache,
         )
         self.sprites = SpritesStore(self.rom, narc_cache=self.narc_cache)
+        self.overworld_sprites = OverworldSpritesStore(
+            self.rom,
+            profile=self.profile,
+            narc_cache=self.narc_cache,
+            cache=self.cache,
+        )
 
         # Serialized response caches (bytes) for near-instant serving
         self._sample_pokemon_json: bytes | None = None
@@ -312,6 +462,7 @@ class RunnerBackend:
             "maker_code": self.header_info["maker_code"],
             "rom_filename": os.path.basename(self.rom_path),
             "profile": self.profile.to_dict(),
+            "player_sprite_id": self.overworld_sprites.player_sprite_id,
             "start": {
                 "chunk_id": self.profile.start_chunk_id,
                 "header_id": self.profile.start_header_id,
@@ -323,6 +474,7 @@ class RunnerBackend:
                 "location_name": self.profile.start_location_label,
             },
             "featured_places": list(_FEATURED_PLACES),
+            "story_locations": {k: dict(v) for k, v in _STORY_LOCATIONS.items()},
         }
 
     def get_world_bytes(self) -> bytes:
@@ -372,7 +524,14 @@ class RunnerBackend:
             resolved_hid = header_id if header_id is not None else (
                 primary_hdr["header_id"] if primary_hdr is not None else None
             )
-            area_id = primary_hdr["texture_id"] if primary_hdr is not None else chunk.get("default_texture_id", 0)
+            eff_tex_id = (
+                primary_hdr["texture_id"]
+                if primary_hdr is not None
+                else self.maps.resolve_effective_texture_id(
+                    chunk_id, mx=matrix_x, my=matrix_y, header_id=resolved_hid
+                )
+            )
+            area_id = eff_tex_id if eff_tex_id is not None else chunk.get("default_texture_id", 0)
             area_info = self.buildings.get_area_info(area_id)
 
             # Enrich buildings with exact resolved pack_id, is_interior, and model_name
@@ -395,7 +554,19 @@ class RunnerBackend:
             chunk["area_info"] = area_info
 
             if resolved_hid is not None:
-                chunk["events"] = self.events.get_chunk_events(resolved_hid, matrix_x=matrix_x, matrix_y=matrix_y)
+                raw_ev = self.events.get_chunk_events(resolved_hid, matrix_x=matrix_x, matrix_y=matrix_y)
+                enriched_npcs: list[dict[str, Any]] = []
+                for npc in raw_ev.get("npcs") or []:
+                    npc_copy = dict(npc)
+                    npc_copy["dialogues"] = self.scripts.get_npc_dialogues(resolved_hid, npc["script_id"])
+                    enriched_npcs.append(npc_copy)
+                chunk["events"] = {
+                    "header_id": raw_ev["header_id"],
+                    "events_id": raw_ev["events_id"],
+                    "warps": list(raw_ev.get("warps") or []),
+                    "npcs": enriched_npcs,
+                    "triggers": list(raw_ev.get("triggers") or []),
+                }
                 chunk["zone_dialogues"] = self.events.get_zone_dialogues(resolved_hid, limit=16)
             else:
                 chunk["events"] = {"header_id": None, "events_id": None, "warps": [], "npcs": [], "triggers": []}
@@ -694,6 +865,16 @@ class RunnerBackend:
                 self._png_cache[key] = cached
             return cached
 
+    def get_overworld_sprite_sheet_png(self, sprite_id: int) -> bytes:
+        cached = self.cache.get_bytes("ow_sheets", f"spr_{sprite_id}")
+        if cached is not None:
+            return cached
+        with self.lock:
+            return self.overworld_sprites.render_sheet_png(sprite_id)
+
+    def get_overworld_sprite_sheet_etag(self, sprite_id: int) -> str:
+        return self.cache.make_etag("ow_sheets", f"spr_{sprite_id}")
+
 
 def _make_handler(backend: RunnerBackend):
     class RunnerRequestHandler(BaseHTTPRequestHandler):
@@ -975,6 +1156,19 @@ def _make_handler(backend: RunnerBackend):
                     scale = _parse_int_param(qs, "scale", default=2) or 2
                     png = backend.get_sprite_png(species_id, view=view, shiny=shiny, scale=scale)
                     self._send_bytes(png, "image/png", cache_control="private, max-age=300")
+                    return
+
+                m = _RE_OW_SPRITE_SHEET.match(path)
+                if m:
+                    sprite_id = int(m.group(1))
+                    png = backend.get_overworld_sprite_sheet_png(sprite_id)
+                    etag = backend.get_overworld_sprite_sheet_etag(sprite_id)
+                    self._send_bytes(
+                        png,
+                        "image/png",
+                        cache_control="public, max-age=31536000, immutable",
+                        etag=etag,
+                    )
                     return
 
                 if path.startswith("/api/"):

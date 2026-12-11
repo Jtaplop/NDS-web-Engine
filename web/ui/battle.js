@@ -1,6 +1,7 @@
 /**
- * PokéForge Runner — Interactive Turn-Based Wild Battle System (Gen 5)
+ * PokéForge Runner — PokeMMO-Style Animated Turn-Based Battle System (Gen 5)
  * Uses real ROM species, stats, types, moves, catch rates, and sprites.
+ * Supports Wild Battles, Trainer Battles, EXP & Level Ups, and Biome Arenas.
  * Zero external dependencies, zero Unicode emojis.
  */
 
@@ -39,7 +40,6 @@ const TYPE_COLORS = {
   steel: '#64748b',
 };
 
-// Gen 5 17-type effectiveness chart (keys normalized without accents)
 const TYPE_CHART = {
   normal: { roca: 0.5, fantasma: 0, acero: 0.5 },
   fuego: { fuego: 0.5, agua: 0.5, planta: 2, hielo: 2, bicho: 2, roca: 0.5, dragon: 0.5, acero: 2 },
@@ -78,6 +78,11 @@ const TYPE_ALIAS = {
   steel: 'acero',
 };
 
+const GENDER_SVG = {
+  male: '<svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="14" r="5"></circle><path d="M19 5l-5.4 5.4"></path><path d="M15 5h4v4"></path></svg>',
+  female: '<svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="5"></circle><path d="M12 14v7"></path><path d="M9 18h6"></path></svg>',
+};
+
 function normType(t) {
   const s = String(t ?? '')
     .toLowerCase()
@@ -105,19 +110,32 @@ function hpColorClass(pct) {
   return 'hp-high';
 }
 
+function resolveBiome(wildData) {
+  if (wildData?.biome) return wildData.biome;
+  const zn = String(wildData?.zone_name || '').toLowerCase();
+  if (zn.includes('cueva') || zn.includes('monte') || zn.includes('victoria')) return 'cave';
+  if (zn.includes('casa') || zn.includes('lab') || zn.includes('centro') || zn.includes('gimnasio')) return 'indoor';
+  if (zn.includes('mar') || zn.includes('bahia') || zn.includes('puente') || zn.includes('playa')) return 'water';
+  return 'grass';
+}
+
 export class BattleUI {
   constructor(callbacks = {}) {
     this.callbacks = callbacks;
+    this.story = callbacks.story || null;
     this.isActive = false;
     this.busy = false;
-    this.submenu = 'root'; // 'root' | 'moves' | 'bag' | 'party'
+    this.submenu = 'root';
     this.turn = 0;
     this.lastLog = '';
 
     this.party = [];
     this.activePartyIndex = 0;
     this.enemy = null;
+    this.isTrainerBattle = false;
+    this.trainerName = '';
     this.potions = 5;
+    this.superPotions = 2;
     this.pokeballs = 10;
 
     this._cacheElements();
@@ -130,20 +148,26 @@ export class BattleUI {
 
     // Enemy
     this.elEnemyName = document.getElementById('battle-enemy-name');
+    this.elEnemyGender = document.getElementById('battle-enemy-gender');
     this.elEnemyLevel = document.getElementById('battle-enemy-level');
-    this.elEnemyTypes = document.getElementById('battle-enemy-types');
     this.elEnemyHpFill = document.getElementById('battle-enemy-hp-fill');
     this.elEnemyHpText = document.getElementById('battle-enemy-hp-text');
+    this.elEnemyDots = document.getElementById('battle-enemy-dots');
     this.elEnemySprite = document.getElementById('battle-enemy-sprite');
+    this.elEnemyFx = document.getElementById('battle-enemy-fx');
     this.elPokeballAnim = document.getElementById('battle-pokeball-anim');
+    this.elCaptureStars = document.getElementById('battle-capture-stars');
 
     // Player
     this.elPlayerName = document.getElementById('battle-player-name');
+    this.elPlayerGender = document.getElementById('battle-player-gender');
     this.elPlayerLevel = document.getElementById('battle-player-level');
-    this.elPlayerTypes = document.getElementById('battle-player-types');
     this.elPlayerHpFill = document.getElementById('battle-player-hp-fill');
     this.elPlayerHpText = document.getElementById('battle-player-hp-text');
+    this.elPlayerExpFill = document.getElementById('battle-player-exp-fill');
+    this.elPlayerDots = document.getElementById('battle-player-dots');
     this.elPlayerSprite = document.getElementById('battle-player-sprite');
+    this.elPlayerFx = document.getElementById('battle-player-fx');
 
     // Dialogue & Menus
     this.elLogText = document.getElementById('battle-log-text');
@@ -154,8 +178,10 @@ export class BattleUI {
 
     this.elMovesGrid = document.getElementById('battle-moves-grid');
     this.elPartyGrid = document.getElementById('battle-party-grid');
+    this.elBagSub = document.getElementById('battle-bag-sub');
     this.elBallsCount = document.getElementById('battle-balls-count');
     this.elPotionsCount = document.getElementById('battle-potions-count');
+    this.elSuperPotionsCount = document.getElementById('battle-superpotions-count');
   }
 
   _bindEvents() {
@@ -178,6 +204,9 @@ export class BattleUI {
     document.getElementById('btn-use-potion')?.addEventListener('click', () => {
       if (!this.busy) this.usePotion();
     });
+    document.getElementById('btn-use-superpotion')?.addEventListener('click', () => {
+      if (!this.busy) this.useSuperPotion();
+    });
 
     for (const backBtn of document.querySelectorAll('.battle-back-btn')) {
       backBtn.addEventListener('click', () => {
@@ -186,14 +215,35 @@ export class BattleUI {
     }
   }
 
+  setStory(story) {
+    this.story = story;
+    if (story) {
+      this._syncFromStory();
+    }
+  }
+
+  _syncFromStory() {
+    if (!this.story) return;
+    const st = this.story.getState();
+    this.party = st.party || this.party;
+    this.pokeballs = st.bag?.pokeball ?? this.pokeballs;
+    this.potions = st.bag?.potion ?? this.potions;
+    this.superPotions = st.bag?.superPotion ?? this.superPotions;
+  }
+
+  _syncBagToStory() {
+    if (!this.story) return;
+    const bag = this.story.getState().bag;
+    if (bag) {
+      bag.pokeball = this.pokeballs;
+      bag.potion = this.potions;
+      bag.superPotion = this.superPotions;
+    }
+  }
+
   setParty(partyList) {
     if (!Array.isArray(partyList)) return;
-    this.party = partyList.map((m) => ({
-      ...m,
-      hp: m.hp ?? m.max_hp ?? m.stats?.hp ?? 20,
-      max_hp: m.max_hp ?? m.stats?.hp ?? 20,
-      moves: (m.moves || []).map((mv) => ({ ...mv })),
-    }));
+    this.party = partyList;
     const healthyIdx = this.party.findIndex((p) => (p.hp ?? 0) > 0);
     this.activePartyIndex = healthyIdx >= 0 ? healthyIdx : 0;
   }
@@ -204,8 +254,9 @@ export class BattleUI {
 
   start(wildData) {
     if (!wildData) return;
-    // Ensure at least one healthy Pokémon (auto-heal party if all fainted)
+    this._syncFromStory();
     if (!this.party.length) return;
+
     let healthyIdx = this.party.findIndex((p) => (p.hp ?? 0) > 0);
     if (healthyIdx < 0) {
       for (const p of this.party) p.hp = p.max_hp;
@@ -213,21 +264,35 @@ export class BattleUI {
     }
     this.activePartyIndex = healthyIdx;
 
+    this.isTrainerBattle = Boolean(wildData.is_trainer);
+    this.trainerName = wildData.trainer_name || '';
+
     this.enemy = {
       ...wildData,
       hp: wildData.hp ?? wildData.max_hp ?? 20,
       max_hp: wildData.max_hp ?? 20,
+      gender: wildData.gender || ((wildData.species_id ?? 1) % 2 === 0 ? 'female' : 'male'),
       moves: (wildData.moves || []).map((mv) => ({ ...mv })),
     };
+
+    this.story?.registerPokedex(this.enemy, false);
 
     this.isActive = true;
     this.busy = false;
     this.turn = 1;
 
-    if (this.elZoneLabel) {
-      this.elZoneLabel.textContent = wildData.zone_name || 'Teselia';
+    if (this.elOverlay) {
+      this.elOverlay.dataset.biome = resolveBiome(wildData);
     }
+    if (this.elZoneLabel) {
+      this.elZoneLabel.textContent = this.isTrainerBattle
+        ? `Combate · ${this.trainerName}`
+        : wildData.zone_name || 'Teselia';
+    }
+
     this.elPokeballAnim?.classList.add('hidden');
+    this.elPokeballAnim?.classList.remove('ball-throw', 'ball-wobble');
+    this.elCaptureStars?.classList.add('hidden');
     this.elEnemySprite?.classList.remove('captured');
 
     this._renderEnemy();
@@ -236,7 +301,12 @@ export class BattleUI {
     this._renderParty();
     this._renderBag();
     this._setSubmenu('root');
-    this._setLog(`¡Un ${this.enemy.name} salvaje (Nv. ${this.enemy.level}) apareció!`);
+
+    if (this.isTrainerBattle) {
+      this._setLog(`¡${this.trainerName} te desafía y saca a ${this.enemy.name} (Nv. ${this.enemy.level})!`);
+    } else {
+      this._setLog(`¡Un ${this.enemy.name} salvaje (Nv. ${this.enemy.level}) apareció!`);
+    }
 
     this.elOverlay?.classList.remove('hidden');
   }
@@ -244,6 +314,7 @@ export class BattleUI {
   close(result = { outcome: 'ended' }) {
     this.isActive = false;
     this.busy = false;
+    this._syncBagToStory();
     this.elOverlay?.classList.add('hidden');
     this.callbacks.onBattleEnd?.(result);
   }
@@ -261,16 +332,17 @@ export class BattleUI {
     if (this.elLogText) this.elLogText.textContent = text;
   }
 
-  _renderTypeBadges(container, types) {
+  _renderDots(container, count, statuses) {
     if (!container) return;
-    const list = Array.isArray(types) ? types : [];
-    container.innerHTML = list
-      .map((t) => {
-        const label = typeof t === 'string' ? t : t?.name || '';
-        const color = TYPE_COLORS[normType(label)] || '#475569';
-        return `<span class="type-badge" style="background:${color}">${escapeHtml(label)}</span>`;
-      })
-      .join('');
+    let html = '';
+    for (let i = 0; i < 6; i++) {
+      let cls = 'party-dot';
+      if (i < count) {
+        cls += statuses[i] ? ' alive' : ' fainted';
+      }
+      html += `<span class="${cls}"></span>`;
+    }
+    container.innerHTML = html;
   }
 
   _renderEnemy() {
@@ -278,7 +350,11 @@ export class BattleUI {
     if (!e) return;
     if (this.elEnemyName) this.elEnemyName.textContent = e.name;
     if (this.elEnemyLevel) this.elEnemyLevel.textContent = `Nv. ${e.level}`;
-    this._renderTypeBadges(this.elEnemyTypes, e.types);
+    if (this.elEnemyGender) {
+      const g = e.gender === 'female' ? 'female' : 'male';
+      this.elEnemyGender.className = `battle-gender ${g}`;
+      this.elEnemyGender.innerHTML = GENDER_SVG[g];
+    }
 
     const pct = Math.max(0, Math.min(100, Math.round((e.hp / Math.max(1, e.max_hp)) * 100)));
     if (this.elEnemyHpFill) {
@@ -288,6 +364,8 @@ export class BattleUI {
     if (this.elEnemyHpText) {
       this.elEnemyHpText.textContent = `${e.hp} / ${e.max_hp}`;
     }
+    this._renderDots(this.elEnemyDots, 1, [e.hp > 0]);
+
     if (this.elEnemySprite) {
       const url = e.sprite_front_url || `/api/sprites/${e.species_id}/image.png?view=front&scale=3`;
       if (this.elEnemySprite.getAttribute('src') !== url) {
@@ -302,7 +380,11 @@ export class BattleUI {
     if (!p) return;
     if (this.elPlayerName) this.elPlayerName.textContent = p.name;
     if (this.elPlayerLevel) this.elPlayerLevel.textContent = `Nv. ${p.level}`;
-    this._renderTypeBadges(this.elPlayerTypes, p.types);
+    if (this.elPlayerGender) {
+      const g = p.gender === 'female' ? 'female' : 'male';
+      this.elPlayerGender.className = `battle-gender ${g}`;
+      this.elPlayerGender.innerHTML = GENDER_SVG[g];
+    }
 
     const pct = Math.max(0, Math.min(100, Math.round((p.hp / Math.max(1, p.max_hp)) * 100)));
     if (this.elPlayerHpFill) {
@@ -312,6 +394,17 @@ export class BattleUI {
     if (this.elPlayerHpText) {
       this.elPlayerHpText.textContent = `${p.hp} / ${p.max_hp}`;
     }
+    const expPct = Math.max(0, Math.min(100, Math.round(((p.exp || 0) / Math.max(1, p.next_exp || 100)) * 100)));
+    if (this.elPlayerExpFill) {
+      this.elPlayerExpFill.style.width = `${expPct}%`;
+    }
+
+    this._renderDots(
+      this.elPlayerDots,
+      this.party.length,
+      this.party.map((m) => (m.hp ?? 0) > 0)
+    );
+
     if (this.elPlayerSprite) {
       const url = p.sprite_back_url || `/api/sprites/${p.species_id}/image.png?view=back&scale=3`;
       if (this.elPlayerSprite.getAttribute('src') !== url) {
@@ -353,6 +446,9 @@ export class BattleUI {
   _renderBag() {
     if (this.elBallsCount) this.elBallsCount.textContent = `x${this.pokeballs}`;
     if (this.elPotionsCount) this.elPotionsCount.textContent = `x${this.potions}`;
+    if (this.elSuperPotionsCount) this.elSuperPotionsCount.textContent = `x${this.superPotions}`;
+    const total = this.pokeballs + this.potions + this.superPotions;
+    if (this.elBagSub) this.elBagSub.textContent = `${total} objetos restantes`;
   }
 
   _renderParty() {
@@ -400,14 +496,12 @@ export class BattleUI {
     const level = attacker.level ?? 5;
     let dmg = Math.floor(((2 * level / 5 + 2) * power * (atk / Math.max(1, def))) / 50) + 2;
 
-    // STAB
     const moveType = normType(move.type_name);
     const atkTypes = (attacker.types || []).map(normType);
     if (atkTypes.includes(moveType)) {
       dmg *= 1.5;
     }
 
-    // Gen 5 Type Effectiveness
     let effectiveness = 1;
     const chartRow = TYPE_CHART[moveType] || {};
     for (const dt of (defender.types || [])) {
@@ -416,24 +510,46 @@ export class BattleUI {
     }
     dmg *= effectiveness;
 
-    // Critical (6.25% chance -> 2x in Gen 5)
     const crit = Math.random() < 0.0625;
     if (crit) dmg *= 2;
 
-    // Random factor 0.85..1.00
     dmg *= 0.85 + Math.random() * 0.15;
 
     const finalDmg = effectiveness === 0 ? 0 : Math.max(1, Math.floor(dmg));
     return { damage: finalDmg, effectiveness, crit, missed: false };
   }
 
-  async _shakeSprite(el) {
-    if (!el) return;
-    el.classList.remove('hit-shake');
-    void el.offsetWidth;
-    el.classList.add('hit-shake');
+  async _playAttackChoreography(attackerSide) {
+    const atkEl = attackerSide === 'player' ? this.elPlayerSprite : this.elEnemySprite;
+    const defEl = attackerSide === 'player' ? this.elEnemySprite : this.elPlayerSprite;
+    const fxEl = attackerSide === 'player' ? this.elEnemyFx : this.elPlayerFx;
+    const lungeCls = attackerSide === 'player' ? 'attack-lunge-player' : 'attack-lunge-enemy';
+
+    if (atkEl) {
+      atkEl.classList.remove('sprite-idle-player', 'sprite-idle-enemy', lungeCls);
+      void atkEl.offsetWidth;
+      atkEl.classList.add(lungeCls);
+    }
+    await sleep(160);
+
+    if (fxEl) {
+      fxEl.classList.remove('hidden');
+      void fxEl.offsetWidth;
+    }
+    if (defEl) {
+      defEl.classList.remove('hit-shake');
+      void defEl.offsetWidth;
+      defEl.classList.add('hit-shake');
+    }
+
     await sleep(320);
-    el.classList.remove('hit-shake');
+
+    if (atkEl) {
+      atkEl.classList.remove(lungeCls);
+      atkEl.classList.add(attackerSide === 'player' ? 'sprite-idle-player' : 'sprite-idle-enemy');
+    }
+    if (defEl) defEl.classList.remove('hit-shake');
+    if (fxEl) fxEl.classList.add('hidden');
   }
 
   async _enemyTurn() {
@@ -441,28 +557,32 @@ export class BattleUI {
     const p = this.activePlayer;
     if (!p || p.hp <= 0) return;
 
-    const moves = this.enemy.moves?.length ? this.enemy.moves : [{ name: 'Placaje', type_name: 'Normal', category_name: 'Físico', power: 40, accuracy: 100 }];
+    const moves = this.enemy.moves?.length
+      ? this.enemy.moves
+      : [{ name: 'Placaje', type_name: 'Normal', category_name: 'Físico', power: 40, accuracy: 100 }];
     const mv = moves[Math.floor(Math.random() * moves.length)];
     const res = this._calcDamage(this.enemy, p, mv);
+    const enemyPrefix = this.isTrainerBattle ? `${this.enemy.name} rival` : `${this.enemy.name} salvaje`;
 
     if (res.missed) {
-      this._setLog(`¡El ${this.enemy.name} salvaje usó ${mv.name}, pero falló!`);
+      this._setLog(`¡${enemyPrefix} usó ${mv.name}, pero falló!`);
       await sleep(750);
       return;
     }
 
     if (res.damage > 0) {
-      p.hp = Math.max(0, p.hp - res.damage);
-      this._renderPlayer();
-      this._renderParty();
-      let msg = `¡${this.enemy.name} salvaje usó ${mv.name}!`;
+      let msg = `¡${enemyPrefix} usó ${mv.name}!`;
       if (res.effectiveness > 1) msg += ' ¡Es muy eficaz!';
       else if (res.effectiveness > 0 && res.effectiveness < 1) msg += ' No es muy eficaz...';
       if (res.crit) msg += ' ¡Golpe crítico!';
       this._setLog(msg);
-      await this._shakeSprite(this.elPlayerSprite);
+      await this._playAttackChoreography('enemy');
+      p.hp = Math.max(0, p.hp - res.damage);
+      this._renderPlayer();
+      this._renderParty();
+      await sleep(260);
     } else {
-      this._setLog(`¡${this.enemy.name} salvaje usó ${mv.name}!`);
+      this._setLog(`¡${enemyPrefix} usó ${mv.name}!`);
       await sleep(600);
     }
 
@@ -478,9 +598,10 @@ export class BattleUI {
         this._setLog(`¡Adelante, ${this.activePlayer.name}!`);
         await sleep(650);
       } else {
-        this._setLog('¡No te quedan Pokémon! Volviendo al Centro más cercano...');
+        this._setLog('¡No te quedan Pokémon! Volviendo para curar a tu equipo...');
         await sleep(1000);
-        this.close({ outcome: 'blackout' });
+        this.story?.healParty();
+        this.close({ outcome: 'blackout', isTrainer: this.isTrainerBattle, trainerName: this.trainerName });
       }
     }
   }
@@ -501,24 +622,47 @@ export class BattleUI {
       this._setLog(`¡${p.name} usó ${move.name}, pero falló!`);
       await sleep(750);
     } else if (res.damage > 0) {
-      this.enemy.hp = Math.max(0, this.enemy.hp - res.damage);
-      this._renderEnemy();
       let msg = `¡${p.name} usó ${move.name}!`;
       if (res.effectiveness === 0) msg += ` No afecta a ${this.enemy.name}...`;
       else if (res.effectiveness > 1) msg += ' ¡Es muy eficaz!';
       else if (res.effectiveness < 1) msg += ' No es muy eficaz...';
       if (res.crit) msg += ' ¡Golpe crítico!';
       this._setLog(msg);
-      await this._shakeSprite(this.elEnemySprite);
+      await this._playAttackChoreography('player');
+      this.enemy.hp = Math.max(0, this.enemy.hp - res.damage);
+      this._renderEnemy();
+      await sleep(260);
     } else {
       this._setLog(`¡${p.name} usó ${move.name}!`);
       await sleep(600);
     }
 
     if (this.enemy.hp <= 0) {
-      this._setLog(`¡${this.enemy.name} salvaje se debilitó! (+${this.enemy.base_exp ?? 45} Exp.)`);
-      await sleep(950);
-      this.close({ outcome: 'win', enemy: this.enemy });
+      const expGain = Math.round(((this.enemy.base_exp ?? 55) * (this.enemy.level ?? 5)) / 5);
+      const expRes = this.story
+        ? this.story.awardExp(this.activePartyIndex, expGain)
+        : { gainedExp: expGain, leveledUp: false, newLevel: p.level };
+      this._renderPlayer();
+
+      let winMsg = this.isTrainerBattle
+        ? `¡Venciste a ${this.trainerName}! ${p.name} ganó ${expRes.gainedExp} Exp.`
+        : `¡${this.enemy.name} salvaje se debilitó! ${p.name} ganó ${expRes.gainedExp} Exp.`;
+      if (expRes.leveledUp) {
+        winMsg += ` ¡Subió al Nv. ${expRes.newLevel}!`;
+      }
+      if (this.isTrainerBattle && this.enemy.prize_money && this.story) {
+        this.story.getState().money += this.enemy.prize_money;
+        winMsg += ` (+$${this.enemy.prize_money})`;
+      }
+      this._setLog(winMsg);
+      await sleep(1150);
+      this.close({
+        outcome: 'win',
+        enemy: this.enemy,
+        isTrainer: this.isTrainerBattle,
+        trainerName: this.trainerName,
+        leveledUp: expRes.leveledUp,
+      });
       return;
     }
 
@@ -531,6 +675,10 @@ export class BattleUI {
 
   async throwBall() {
     if (!this.isActive || this.busy || !this.enemy) return;
+    if (this.isTrainerBattle) {
+      this._setLog('¡No puedes atrapar el Pokémon de otro entrenador!');
+      return;
+    }
     if (this.pokeballs <= 0) {
       this._setLog('¡No te quedan Poké Balls!');
       return;
@@ -539,27 +687,44 @@ export class BattleUI {
     this.busy = true;
     this._setSubmenu('root');
     this.pokeballs--;
+    this._syncBagToStory();
     this._renderBag();
 
-    this._setLog(`¡Has lanzado una Poké Ball!`);
+    this._setLog('¡Has lanzado una Poké Ball!');
+    if (this.elPokeballAnim) {
+      this.elPokeballAnim.classList.remove('hidden', 'ball-throw', 'ball-wobble');
+      void this.elPokeballAnim.offsetWidth;
+      this.elPokeballAnim.classList.add('ball-throw');
+    }
+    await sleep(500);
     this.elEnemySprite?.classList.add('captured');
-    this.elPokeballAnim?.classList.remove('hidden');
-    await sleep(950);
 
-    // Gen 5 catch formula
+    if (this.elPokeballAnim) {
+      this.elPokeballAnim.classList.remove('ball-throw');
+      void this.elPokeballAnim.offsetWidth;
+      this.elPokeballAnim.classList.add('ball-wobble');
+    }
+    await sleep(1400);
+
     const maxHp = Math.max(1, this.enemy.max_hp);
     const curHp = Math.max(1, this.enemy.hp);
     const rate = Math.max(3, this.enemy.catch_rate ?? 120);
     const a = ((3 * maxHp - 2 * curHp) * rate) / (3 * maxHp);
-    const prob = Math.min(0.98, Math.max(0.18, a / 255));
+    const prob = Math.min(0.98, Math.max(0.22, a / 255));
     const caught = Math.random() < prob;
 
     if (caught) {
+      this.elPokeballAnim?.classList.remove('ball-wobble');
+      this.elCaptureStars?.classList.remove('hidden');
       this._setLog(`¡Ya está! ¡${this.enemy.name} salvaje ha sido atrapado!`);
+      this.story?.registerPokedex(this.enemy, true);
       if (this.party.length < 6) {
         this.party.push({
           ...this.enemy,
-          slot: this.party.length + 1,
+          exp: 0,
+          next_exp: (this.enemy.level ?? 5) * (this.enemy.level ?? 5) * 5,
+          nature: this.enemy.nature || 'Audaz',
+          item: 'Ninguno',
         });
       }
       await sleep(1050);
@@ -568,6 +733,7 @@ export class BattleUI {
     }
 
     this.elPokeballAnim?.classList.add('hidden');
+    this.elPokeballAnim?.classList.remove('ball-wobble');
     this.elEnemySprite?.classList.remove('captured');
     this._setLog(`¡Oh, no! ¡${this.enemy.name} salvaje se escapó de la Poké Ball!`);
     await sleep(750);
@@ -579,10 +745,14 @@ export class BattleUI {
     }
   }
 
-  async usePotion() {
+  async _useHealItem(type, amount, label) {
     if (!this.isActive || this.busy) return;
     const p = this.activePlayer;
-    if (!p || this.potions <= 0) return;
+    const count = type === 'super' ? this.superPotions : this.potions;
+    if (!p || count <= 0) {
+      this._setLog(`¡No te quedan ${label}s!`);
+      return;
+    }
     if (p.hp >= p.max_hp) {
       this._setLog(`¡Los PS de ${p.name} ya están al máximo!`);
       return;
@@ -590,13 +760,15 @@ export class BattleUI {
 
     this.busy = true;
     this._setSubmenu('root');
-    this.potions--;
+    if (type === 'super') this.superPotions--;
+    else this.potions--;
+    this._syncBagToStory();
     this._renderBag();
 
-    p.hp = Math.min(p.max_hp, p.hp + 20);
+    p.hp = Math.min(p.max_hp, p.hp + amount);
     this._renderPlayer();
     this._renderParty();
-    this._setLog(`¡Usaste Poción! ${p.name} recuperó PS.`);
+    this._setLog(`¡Usaste ${label}! ${p.name} recuperó PS.`);
     await sleep(750);
 
     await this._enemyTurn();
@@ -604,6 +776,14 @@ export class BattleUI {
       this.turn++;
       this.busy = false;
     }
+  }
+
+  async usePotion() {
+    return this._useHealItem('normal', 20, 'Poción');
+  }
+
+  async useSuperPotion() {
+    return this._useHealItem('super', 50, 'Superpoción');
   }
 
   async switchPokemon(idx) {
@@ -629,10 +809,14 @@ export class BattleUI {
 
   async run() {
     if (!this.isActive || this.busy) return;
+    if (this.isTrainerBattle) {
+      this._setLog('¡No puedes huir de un combate contra un entrenador!');
+      return;
+    }
     this.busy = true;
     this._setSubmenu('root');
     this._setLog('¡Escapaste sin problemas!');
-    await sleep(550);
+    await sleep(520);
     this.close({ outcome: 'ran' });
   }
 
@@ -640,6 +824,8 @@ export class BattleUI {
     return {
       active: this.isActive,
       busy: this.busy,
+      isTrainerBattle: this.isTrainerBattle,
+      trainerName: this.trainerName,
       submenu: this.submenu,
       turn: this.turn,
       lastLog: this.lastLog,
@@ -664,6 +850,7 @@ export class BattleUI {
       partyCount: this.party.length,
       pokeballs: this.pokeballs,
       potions: this.potions,
+      superPotions: this.superPotions,
     };
   }
 }

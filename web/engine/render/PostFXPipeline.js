@@ -157,10 +157,10 @@ export class PostFXPipeline {
     this.composer.addPass(this.smaaPass);
 
     this.options = {
-      enableBloom: true,
-      enableTiltShift: true,
-      enableAO: true,
-      visualStyle: 'natural',
+      enableBloom: false,
+      enableTiltShift: false,
+      enableAO: false,
+      visualStyle: 'native',
       cameraMode: 'classic',
       inInterior: false,
     };
@@ -176,23 +176,23 @@ export class PostFXPipeline {
 
   setOptions(opts = {}) {
     Object.assign(this.options, opts);
-    const isClassic = this.options.visualStyle === 'classic';
+    const isDirect = this.options.visualStyle === 'native' || this.options.visualStyle === 'classic';
 
-    this.n8aoPass.enabled = Boolean(this.options.enableAO && !isClassic);
+    this.n8aoPass.enabled = Boolean(this.options.enableAO && !isDirect);
 
-    this._bloomEnabled = Boolean(this.options.enableBloom && !isClassic);
+    this._bloomEnabled = Boolean(this.options.enableBloom && !isDirect);
     this.bloomEffect.blendMode.opacity.value = this._bloomEnabled ? 1.0 : 0.0;
 
-    this.toneMappingEffect.mode = isClassic ? ToneMappingMode.LINEAR : ToneMappingMode.AGX;
+    this.toneMappingEffect.mode = isDirect ? ToneMappingMode.LINEAR : ToneMappingMode.AGX;
 
     const allowTilt =
       Boolean(this.options.enableTiltShift) &&
-      !isClassic &&
+      !isDirect &&
       this.options.cameraMode === 'classic';
     this.tiltShiftPass.enabled = allowTilt;
     this.tiltShiftEffect.setStrength(this.options.inInterior ? 0.40 : 0.85);
 
-    this.smaaPass.enabled = !isClassic;
+    this.smaaPass.enabled = !isDirect;
 
     this._syncRenderToScreen();
   }
@@ -209,6 +209,10 @@ export class PostFXPipeline {
   }
 
   render(dt) {
+    if (this.options.visualStyle === 'native') {
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
     this.composer.render(dt);
   }
 
