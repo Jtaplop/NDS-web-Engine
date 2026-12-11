@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PokéForge Runner — Teselia 3D HD</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 24 24' fill='none' stroke='%2338bdf8' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='10' fill='%230b101b'/%3E%3Cpath d='M2 12h7M15 12h7'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- Primary Screen (Nintendo DS Top Screen): Fullscreen 3D WebGL2 Canvas -->
+  <canvas id="game-canvas" aria-label="Mundo 3D Pokémon Teselia"></canvas>
+
+  <!-- Warp / Fast-Travel Fade Curtain -->
+  <div id="warp-fade" aria-hidden="true"></div>
+
+  <!-- Boot / Initial Loading Overlay -->
+  <div id="boot-overlay" role="status" aria-live="polite">
+    <div class="boot-card">
+      <div class="boot-logo">
+        <svg class="icon icon-xl boot-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"></circle>
+          <path d="M2 12h7"></path>
+          <path d="M15 12h7"></path>
+          <circle cx="12" cy="12" r="3"></circle>
+        </svg>
+      </div>
+      <div class="boot-title">PokéForge Runner</div>
+      <div class="boot-subtitle" id="boot-status">Conectando con el motor de ROM NDS...</div>
+      <div class="boot-error hidden" id="boot-error"></div>
+    </div>
+  </div>
+
+  <!-- Primary Screen Minimal Floating HUD -->
+  <div id="hud-layer">
+    <!-- Top-Left: Zone Name Banner & Coordinates -->
+    <section id="hud-zone" class="glass-surface" aria-label="Ubicación actual">
+      <div class="hud-zone-icon">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"></path>
+          <circle cx="12" cy="10" r="3"></circle>
+        </svg>
+      </div>
+      <div class="hud-zone-info">
+        <div class="hud-zone-title-row">
+          <span id="hud-zone-name">Pueblo Arcilla</span>
+          <span id="hud-zone-badge" class="pill-badge">Teselia</span>
+        </div>
+        <div class="hud-zone-meta">
+          <span id="hud-coords" class="mono">X: 16, Y: 16</span>
+          <span class="meta-sep">/</span>
+          <span id="hud-chunk" class="mono">Chunk #0</span>
+          <span id="hud-noclip-tag" class="pill-tag hidden">NOCLIP</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Top-Right: Environment, FPS & 2nd Screen Toggle -->
+    <section id="hud-status" class="glass-surface" aria-label="Estado y controles rápidos">
+      <div class="hud-env" title="Hora del día y estación (Pulsa T para cambiar hora)">
+        <span id="hud-tod-icon" class="env-icon">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2"></path>
+            <path d="M12 20v2"></path>
+            <path d="m4.93 4.93 1.41 1.41"></path>
+            <path d="m17.66 17.66 1.41 1.41"></path>
+            <path d="M2 12h2"></path>
+            <path d="M20 12h2"></path>
+            <path d="m6.34 17.66-1.41 1.41"></path>
+            <path d="m19.07 4.93-1.41 1.41"></path>
+          </svg>
+        </span>
+        <span id="hud-tod-label">Día</span>
+        <span class="meta-sep">·</span>
+        <span id="hud-season-label">Primavera</span>
+      </div>
+
+      <div class="hud-divider"></div>
+
+      <div class="hud-fps mono" id="hud-fps">-- FPS</div>
+
+      <div class="hud-divider"></div>
+
+      <button type="button" id="btn-open-ds" class="hud-ds-btn" title="Abrir Pantalla Inferior DS (Tab o M)">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="18" height="8" rx="2"></rect>
+          <rect x="3" y="13" width="18" height="8" rx="2"></rect>
+        </svg>
+        <kbd>Tab</kbd>
+        <span>Pantalla Inferior</span>
+      </button>
+    </section>
+
+    <!-- Toast Notification -->
+    <div id="hud-toast" class="hidden" role="status" aria-live="polite"></div>
+
+    <!-- Bottom-Center: Compact Control Hint Bar -->
+    <section id="hud-controls" class="glass-surface" aria-label="Atajos de teclado">
+      <div class="hint-item"><kbd>WASD</kbd><span>Mover</span></div>
+      <div class="hint-item"><kbd>Shift</kbd><span>Correr</span></div>
+      <div class="hint-item"><kbd>C</kbd><span>Cámara</span></div>
+      <div class="hint-item"><kbd>T</kbd><span>Hora</span></div>
+      <div class="hint-item"><kbd>V</kbd><span>Noclip</span></div>
+      <div class="hint-item"><kbd>Tab</kbd><span>2ª Pantalla</span></div>
+      <button type="button" id="btn-hide-hints" class="icon-btn-subtle" title="Ocultar barra de controles (H)">
+        <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 6 6 18"></path>
+          <path d="m6 6 12 12"></path>
+        </svg>
+      </button>
+    </section>
+  </div>
+
+  <!-- Secondary Screen (Nintendo DS Bottom Touch Screen): Floating Pop-up Window -->
+  <aside id="ds-bottom-popup" class="glass-surface hidden" role="dialog" aria-modal="false" aria-label="Pantalla Inferior Nintendo DS">
+    <!-- Draggable Console Header -->
+    <header class="ds-header" id="ds-drag-handle">
+      <div class="ds-header-left">
+        <div class="ds-brand-icon">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="8" rx="2"></rect>
+            <rect x="3" y="13" width="18" height="8" rx="2"></rect>
+            <circle cx="8" cy="17" r="1"></circle>
+            <circle cx="16" cy="17" r="1"></circle>
+          </svg>
+        </div>
+        <div class="ds-title-group">
+          <h2 class="ds-title">Pantalla Inferior · Nintendo DS</h2>
+          <span class="ds-rom-meta mono" id="ds-rom-label">Pokémon Edición Blanca (IRAO)</span>
+        </div>
+      </div>
+
+      <div class="ds-header-right">
+        <span class="ds-hint-key"><kbd>Esc</kbd> cerrar</span>
+        <button type="button" id="btn-close-ds" class="ds-close-btn" aria-label="Cerrar Pantalla Inferior">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 6 6 18"></path>
+            <path d="m6 6 12 12"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="ds-tabs" role="tablist" aria-label="Secciones de la Pantalla Inferior">
+      <button type="button" class="ds-tab active" role="tab" aria-selected="true" data-tab="map">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"></polygon>
+          <line x1="9" y1="3" x2="9" y2="18"></line>
+          <line x1="15" y1="6" x2="15" y2="21"></line>
+        </svg>
+        <span>Mapa de Teselia</span>
+      </button>
+
+      <button type="button" class="ds-tab" role="tab" aria-selected="false" data-tab="graphics">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="4" y1="21" x2="4" y2="14"></line>
+          <line x1="4" y1="10" x2="4" y2="3"></line>
+          <line x1="12" y1="21" x2="12" y2="12"></line>
+          <line x1="12" y1="8" x2="12" y2="3"></line>
+          <line x1="20" y1="21" x2="20" y2="16"></line>
+          <line x1="20" y1="12" x2="20" y2="3"></line>
+          <line x1="1" y1="14" x2="7" y2="14"></line>
+          <line x1="9" y1="8" x2="15" y2="8"></line>
+          <line x1="17" y1="16" x2="23" y2="16"></line>
+        </svg>
+        <span>Gráficos HD</span>
+      </button>
+
+      <button type="button" class="ds-tab" role="tab" aria-selected="false" data-tab="team">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"></circle>
+          <path d="M2 12h7"></path>
+          <path d="M15 12h7"></path>
+          <circle cx="12" cy="12" r="3"></circle>
+        </svg>
+        <span>Equipo</span>
+      </button>
+
+      <button type="button" class="ds-tab" role="tab" aria-selected="false" data-tab="zone">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M13 4h3a2 2 0 0 1 2 2v14"></path>
+          <path d="M2 20h3"></path>
+          <path d="M13 20h9"></path>
+          <path d="M10 12v.01"></path>
+          <path d="M13 4.562v16.157a1 1 0 0 1-1.242.97L5 20V5.562a2 2 0 0 1 1.515-1.94l4-1A2 2 0 0 1 13 4.561Z"></path>
+        </svg>
+        <span>Zona y Warps</span>
+      </button>
+    </nav>
+
+    <!-- Tab Panels Container -->
+    <div class="ds-body">
+      <!-- TAB 1: MAPA DE TESELIA -->
+      <section class="ds-panel active" id="panel-map" data-panel="map">
+        <div class="map-layout">
+          <div class="map-canvas-wrap">
+            <canvas id="world-map-canvas" width="522" height="486"></canvas>
+            <div id="map-tooltip" class="hidden"></div>
+            <div class="map-legend">
+              <span class="legend-dot player"></span><span>Jugador</span>
+              <span class="legend-dot town"></span><span>Ciudad / Pueblo</span>
+              <span class="legend-dot route"></span><span>Ruta</span>
+              <span class="legend-hint">Clic en cualquier celda para Teletransporte</span>
+            </div>
+          </div>
+
+          <div class="map-sidebar">
+            <div class="sidebar-section">
+              <div class="section-heading">
+                <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+                </svg>
+                <span>Viaje Rápido</span>
+              </div>
+              <button type="button" id="btn-return-overworld" class="action-btn-primary hidden">
+                <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m12 19-7-7 7-7"></path>
+                  <path d="M19 12H5"></path>
+                </svg>
+                <span>Volver a Teselia (Exterior)</span>
+              </button>
+              <div id="fast-travel-presets" class="preset-list"></div>
+            </div>
+
+            <div class="sidebar-section sidebar-search-section">
+              <div class="section-heading">
+                <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <path d="m21 21-4.3-4.3"></path>
+                </svg>
+                <span>Todas las Zonas</span>
+              </div>
+              <input type="text" id="zone-search-input" class="ds-input" placeholder="Buscar ciudad, ruta o interior..." autocomplete="off">
+              <div id="zone-search-results" class="zone-search-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: GRÁFICOS HD -->
+      <section class="ds-panel" id="panel-graphics" data-panel="graphics">
+        <div class="graphics-grid">
+          <div class="setting-card">
+            <div class="setting-label">
+              <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="4"></circle>
+                <path d="M12 2v2"></path>
+                <path d="M12 20v2"></path>
+                <path d="m4.93 4.93 1.41 1.41"></path>
+                <path d="m17.66 17.66 1.41 1.41"></path>
+                <path d="M2 12h2"></path>
+                <path d="M20 12h2"></path>
+              </svg>
+              <span>Hora del Día</span>
+            </div>
+            <div class="segmented-control" id="ctrl-time-of-day" role="radiogroup" aria-label="Hora del día">
+              <button type="button" class="seg-btn" data-value="morning">Mañana</button>
+              <button type="button" class="seg-btn active" data-value="day">Día</button>
+              <button type="button" class="seg-btn" data-value="sunset">Atardecer</button>
+              <button type="button" class="seg-btn" data-value="night">Noche</button>
+              <button type="button" class="seg-btn" data-value="auto">Ciclo Auto</button>
+            </div>
+          </div>
+
+          <div class="setting-card">
+            <div class="setting-label">
+              <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"></path>
+                <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"></path>
+              </svg>
+              <span>Estación (Gen 5)</span>
+            </div>
+            <div class="segmented-control" id="ctrl-season" role="radiogroup" aria-label="Estación">
+              <button type="button" class="seg-btn active" data-value="spring">Primavera</button>
+              <button type="button" class="seg-btn" data-value="summer">Verano</button>
+              <button type="button" class="seg-btn" data-value="autumn">Otoño</button>
+              <button type="button" class="seg-btn" data-value="winter">Invierno</button>
+            </div>
+          </div>
+
+          <div class="setting-card">
+            <div class="setting-label">
+              <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"></path>
+                <circle cx="12" cy="13" r="3"></circle>
+              </svg>
+              <span>Modo de Cámara y Zoom</span>
+            </div>
+            <div class="segmented-control" id="ctrl-camera" role="radiogroup" aria-label="Modo de cámara">
+              <button type="button" class="seg-btn active" data-value="classic">Clásica Gen 5</button>
+              <button type="button" class="seg-btn" data-value="free">Libre 3D</button>
+              <button type="button" class="seg-btn" data-value="topdown">Aérea</button>
+            </div>
+            <div class="slider-row">
+              <span class="slider-label">Distancia / Zoom</span>
+              <input type="range" id="ctrl-zoom" min="0.5" max="2.2" step="0.05" value="1.0">
+              <span id="ctrl-zoom-val" class="mono slider-val">1.00x</span>
+            </div>
+          </div>
+
+          <div class="setting-card">
+            <div class="setting-label">
+              <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2L2 7l10 5 10-5-10-5z"></path>
+                <path d="m2 17 10 5 10-5"></path>
+                <path d="m2 12 10 5 10-5"></path>
+              </svg>
+              <span>Mejoras Visuales y Depuración</span>
+            </div>
+            <div class="toggles-grid">
+              <label class="toggle-item">
+                <span>Edificios 3D</span>
+                <input type="checkbox" id="opt-buildings" checked>
+                <span class="toggle-switch"></span>
+              </label>
+
+              <label class="toggle-item">
+                <span>Sombras</span>
+                <input type="checkbox" id="opt-shadows" checked>
+                <span class="toggle-switch"></span>
+              </label>
+
+              <label class="toggle-item">
+                <span>Agua Animada</span>
+                <input type="checkbox" id="opt-water" checked>
+                <span class="toggle-switch"></span>
+              </label>
+
+              <label class="toggle-item">
+                <span>Niebla Atmosférica</span>
+                <input type="checkbox" id="opt-fog" checked>
+                <span class="toggle-switch"></span>
+              </label>
+
+              <label class="toggle-item">
+                <span>Capa Colisiones</span>
+                <input type="checkbox" id="opt-collisions">
+                <span class="toggle-switch"></span>
+              </label>
+
+              <label class="toggle-item">
+                <span>Modo Noclip / Volar</span>
+                <input type="checkbox" id="opt-noclip">
+                <span class="toggle-switch"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: EQUIPO -->
+      <section class="ds-panel" id="panel-team" data-panel="team">
+        <div class="team-header">
+          <div>
+            <h3 class="panel-subtitle">Equipo Pokémon Activo</h3>
+            <p class="panel-desc">Sprites y estadísticas cargados directamente desde la ROM NDS.</p>
+          </div>
+          <span id="team-count-badge" class="pill-badge mono">0 / 6</span>
+        </div>
+        <div id="team-grid" class="team-grid">
+          <div class="empty-state">Cargando equipo desde la ROM...</div>
+        </div>
+      </section>
+
+      <!-- TAB 4: ZONA Y WARPS -->
+      <section class="ds-panel" id="panel-zone" data-panel="zone">
+        <div class="zone-panel-layout">
+          <div class="zone-meta-card">
+            <div class="section-heading">
+              <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <path d="M12 16v-4"></path>
+                <path d="M12 8h.01"></path>
+              </svg>
+              <span>Metadatos del Chunk Activo</span>
+            </div>
+            <div id="zone-meta-grid" class="meta-kv-grid"></div>
+          </div>
+
+          <div class="zone-lists-row">
+            <div class="zone-list-card">
+              <div class="section-heading">
+                <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M13 4h3a2 2 0 0 1 2 2v14"></path>
+                  <path d="M2 20h3"></path>
+                  <path d="M13 20h9"></path>
+                  <path d="M13 4.562v16.157a1 1 0 0 1-1.242.97L5 20V5.562a2 2 0 0 1 1.515-1.94l4-1A2 2 0 0 1 13 4.561Z"></path>
+                </svg>
+                <span>Warps y Puertas</span>
+                <span id="warps-count" class="count-pill mono">0</span>
+              </div>
+              <div id="zone-warps-list" class="entity-list"></div>
+            </div>
+
+            <div class="zone-list-card">
+              <div class="section-heading">
+                <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+                  <circle cx="9" cy="7" r="4"></circle>
+                  <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+                </svg>
+                <span>NPCs en la Zona</span>
+                <span id="npcs-count" class="count-pill mono">0</span>
+              </div>
+              <div id="zone-npcs-list" class="entity-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
