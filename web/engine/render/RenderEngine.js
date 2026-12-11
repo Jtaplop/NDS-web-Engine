@@ -8,16 +8,18 @@
  * - PostFXPipeline with half-res N8AO, selective HDR Bloom (>1.15), Diorama Tilt-Shift, AgX & SMAA
  * - Matte PBR MeshStandardMaterial (roughness 0.86, metalness 0.0, double-sided, NDS vertex AO)
  * - Reference-counted texture cache & deterministic chunk/building GPU resource disposal
- * - Modular this.characterGroup for 3D articulated chibi player & NPCs
+ * - Modular CharacterSystem for expressive 3D chibi player, NPCs & running dust particles
  */
 
 import * as THREE from '../../vendor/three-diorama.js';
-import { CHUNK_SIZE, HALF_CHUNK, TILE_SIZE, GRID_SIZE } from '../streamer.js';
+import { HALF_CHUNK, TILE_SIZE, GRID_SIZE } from '../streamer.js';
+import { elevationToWorldY } from '../physics.js';
 import { LightingRig } from './LightingRig.js';
 import { PostFXPipeline } from './PostFXPipeline.js';
 import { CameraRig } from './CameraRig.js';
 import { MaterialFactory } from './MaterialFactory.js';
 import { GrassInstancer } from './GrassInstancer.js';
+import { CharacterSystem } from './CharacterSystem.js';
 
 const CAVE_NAME_REGEX = /(cave|cueva|cavern|tunnel|electrorroca|chargestone|wellspring|mistralton|twist|relic|abyssal|clay|seaside|reversal|victory|mine|ruin)/i;
 
@@ -25,347 +27,11 @@ function srgbToLinear(c) {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
-function lerpAngle(a, b, t) {
-  let diff = b - a;
-  while (diff > Math.PI) diff -= Math.PI * 2;
-  while (diff < -Math.PI) diff += Math.PI * 2;
-  return a + diff * t;
-}
-
-function hexToRgb01(hex) {
-  const clean = hex.replace('#', '');
-  const n = parseInt(clean, 16);
-  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
-}
-
-function facingToYaw(facing) {
-  if (typeof facing === 'number') {
-    if (facing === 0) return Math.PI;
-    if (facing === 2) return -Math.PI * 0.5;
-    if (facing === 3) return Math.PI * 0.5;
-    return 0;
-  }
-  if (facing === 'north') return Math.PI;
-  if (facing === 'east') return Math.PI * 0.5;
-  if (facing === 'west') return -Math.PI * 0.5;
-  return 0;
-}
-
 function resolveBuildingRotationRad(b) {
   if (typeof b.rotation === 'number') return (b.rotation / 65536.0) * Math.PI * 2.0;
   if (typeof b.rotation_rad === 'number') return b.rotation_rad;
   if (typeof b.rotation_deg === 'number') return (b.rotation_deg * Math.PI) / 180.0;
   return 0;
-}
-
-// ---------------------------------------------------------------------------
-// Procedural 3D Articulated Chibi Character Builder (Shared Modular Hook)
-// ---------------------------------------------------------------------------
-
-class ChibiMeshBuilder {
-  constructor() {
-    this.positions = [];
-    this.normals = [];
-    this.colors = [];
-    this.indices = [];
-  }
-
-  pushVertex(px, py, pz, nx, ny, nz, r, g, b) {
-    const idx = this.positions.length / 3;
-    this.positions.push(px, py, pz);
-    const len = Math.hypot(nx, ny, nz) || 1;
-    this.normals.push(nx / len, ny / len, nz / len);
-    this.colors.push(srgbToLinear(r), srgbToLinear(g), srgbToLinear(b));
-    return idx;
-  }
-
-  pushTri(i0, i1, i2) {
-    this.indices.push(i0, i1, i2);
-  }
-
-  pushQuad(i0, i1, i2, i3) {
-    this.indices.push(i0, i1, i2, i0, i2, i3);
-  }
-
-  toBufferGeometry() {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(this.positions), 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(this.normals), 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(this.colors), 3));
-    geo.setIndex(new THREE.Uint16BufferAttribute(new Uint16Array(this.indices), 1));
-    geo.computeBoundingSphere();
-    return geo;
-  }
-}
-
-function addEllipsoid(
-  mb,
-  cx, cy, cz,
-  rx, ry, rz,
-  rgb,
-  latSegs = 12,
-  lonSegs = 16,
-  latMin = 0,
-  latMax = Math.PI,
-  lonMin = 0,
-  lonMax = Math.PI * 2,
-  aoBottom = 0.86
-) {
-  const grid = [];
-  for (let i = 0; i <= latSegs; i++) {
-    const v = i / latSegs;
-    const theta = latMin + (latMax - latMin) * v;
-    const sinT = Math.sin(theta);
-    const cosT = Math.cos(theta);
-    const row = [];
-    const shade = lerp(aoBottom, 1.04, cosT * 0.5 + 0.5);
-    for (let j = 0; j <= lonSegs; j++) {
-      const u = j / lonSegs;
-      const phi = lonMin + (lonMax - lonMin) * u;
-      const sinP = Math.sin(phi);
-      const cosP = Math.cos(phi);
-
-      const ux = sinT * sinP;
-      const uy = cosT;
-      const uz = sinT * cosP;
-
-      row.push(
-        mb.pushVertex(
-          cx + ux * rx,
-          cy + uy * ry,
-          cz + uz * rz,
-          ux / (rx || 1),
-          uy / (ry || 1),
-          uz / (rz || 1),
-          Math.min(1, rgb[0] * shade),
-          Math.min(1, rgb[1] * shade),
-          Math.min(1, rgb[2] * shade)
-        )
-      );
-    }
-    grid.push(row);
-  }
-
-  for (let i = 0; i < latSegs; i++) {
-    for (let j = 0; j < lonSegs; j++) {
-      mb.pushQuad(grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]);
-    }
-  }
-}
-
-function addTaperedLimb(mb, cx, y0, z0, r0x, r0z, y1, z1, r1x, r1z, rgb, segs = 12, capBottom = true, capTop = true) {
-  const ring0 = [];
-  const ring1 = [];
-  const dy = y1 - y0;
-  const slopeY = ((r0x - r1x) * 0.5) / (Math.abs(dy) || 1);
-
-  for (let j = 0; j <= segs; j++) {
-    const phi = (j / segs) * Math.PI * 2;
-    const sp = Math.sin(phi);
-    const cp = Math.cos(phi);
-    const nx = sp / (r0x || 1);
-    const nz = cp / (r0z || 1);
-
-    ring0.push(mb.pushVertex(cx + sp * r0x, y0, z0 + cp * r0z, nx, slopeY, nz, rgb[0] * 0.9, rgb[1] * 0.9, rgb[2] * 0.9));
-    ring1.push(mb.pushVertex(cx + sp * r1x, y1, z1 + cp * r1z, nx, slopeY, nz, rgb[0], rgb[1], rgb[2]));
-  }
-
-  for (let j = 0; j < segs; j++) {
-    if (y1 >= y0) mb.pushQuad(ring1[j], ring0[j], ring0[j + 1], ring1[j + 1]);
-    else mb.pushQuad(ring0[j], ring1[j], ring1[j + 1], ring0[j + 1]);
-  }
-
-  if (capBottom) {
-    const ny = y1 >= y0 ? -1 : 1;
-    const center = mb.pushVertex(cx, y0, z0, 0, ny, 0, rgb[0] * 0.86, rgb[1] * 0.86, rgb[2] * 0.86);
-    for (let j = 0; j < segs; j++) {
-      if (y1 >= y0) mb.pushTri(center, ring0[j + 1], ring0[j]);
-      else mb.pushTri(center, ring0[j], ring0[j + 1]);
-    }
-  }
-  if (capTop) {
-    const ny = y1 >= y0 ? 1 : -1;
-    const center = mb.pushVertex(cx, y1, z1, 0, ny, 0, rgb[0], rgb[1], rgb[2]);
-    for (let j = 0; j < segs; j++) {
-      if (y1 >= y0) mb.pushTri(center, ring1[j], ring1[j + 1]);
-      else mb.pushTri(center, ring1[j + 1], ring1[j]);
-    }
-  }
-}
-
-function addRoundedBox(mb, cx, cy, cz, hx, hy, hz, rgb) {
-  const faces = [
-    { n: [0, 0, 1], s: 1.0, v: [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]] },
-    { n: [0, 0, -1], s: 0.92, v: [[hx, -hy, -hz], [-hx, -hy, -hz], [-hx, hy, -hz], [hx, hy, -hz]] },
-    { n: [1, 0, 0], s: 0.95, v: [[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]] },
-    { n: [-1, 0, 0], s: 0.95, v: [[-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz], [-hx, hy, -hz]] },
-    { n: [0, 1, 0], s: 1.04, v: [[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz]] },
-    { n: [0, -1, 0], s: 0.82, v: [[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]] },
-  ];
-  for (const f of faces) {
-    const r = Math.min(1, rgb[0] * f.s);
-    const g = Math.min(1, rgb[1] * f.s);
-    const b = Math.min(1, rgb[2] * f.s);
-    const idx = f.v.map((p) => mb.pushVertex(cx + p[0], cy + p[1], cz + p[2], f.n[0], f.n[1], f.n[2], r, g, b));
-    mb.pushQuad(idx[0], idx[1], idx[2], idx[3]);
-  }
-}
-
-const PLAYER_ARCHETYPE = {
-  skin: '#f8d3b6',
-  hair: '#4a2f1d',
-  eyes: '#1e293b',
-  hatType: 'cap',
-  hatColor: '#dc2626',
-  hatAccent: '#f8fafc',
-  hairStyle: 'spiky',
-  jacket: '#2563eb',
-  shirt: '#f8fafc',
-  collar: '#1d4ed8',
-  pants: '#1e293b',
-  shoes: '#dc2626',
-  sole: '#f8fafc',
-  hasBackpack: true,
-  packColor: '#1e3a8a',
-  packAccent: '#ef4444',
-};
-
-const NPC_ARCHETYPES = [
-  { skin: '#f9d5b8', hair: '#6b3e26', eyes: '#292524', hatType: 'none', hairStyle: 'bob', jacket: '#e11d48', shirt: '#fef3c7', collar: '#fda4af', pants: '#475569', shoes: '#9f1239', sole: '#f8fafc', hasBackpack: false },
-  { skin: '#f5cfa8', hair: '#5c4033', eyes: '#1e293b', hatType: 'none', hairStyle: 'neat', jacket: '#f1f5f9', shirt: '#0d9488', collar: '#cbd5e1', pants: '#57534e', shoes: '#44403c', sole: '#e7e5e4', hasBackpack: false },
-  { skin: '#f7d6bc', hair: '#18181b', eyes: '#1e3a8a', hatType: 'none', hairStyle: 'spiky', jacket: '#1e3a8a', shirt: '#f8fafc', collar: '#dc2626', pants: '#18181b', shoes: '#1e293b', sole: '#f1f5f9', hasBackpack: false },
-  { skin: '#fde0c8', hair: '#eab308', eyes: '#15803d', hatType: 'beret', hatColor: '#f8fafc', hatAccent: '#84cc16', hairStyle: 'long', jacket: '#65a30d', shirt: '#ffffff', collar: '#fde047', pants: '#ea580c', shoes: '#c2410c', sole: '#fffbeb', hasBackpack: true, packColor: '#f97316', packAccent: '#fef08a' },
-  { skin: '#f6d0b0', hair: '#52341e', eyes: '#1e293b', hatType: 'cap', hatColor: '#0284c7', hatAccent: '#fde047', hairStyle: 'spiky', jacket: '#f97316', shirt: '#fef08a', collar: '#ea580c', pants: '#2563eb', shoes: '#0284c7', sole: '#ffffff', hasBackpack: true, packColor: '#0369a1', packAccent: '#fb923c' },
-  { skin: '#fbd8be', hair: '#7c2d12', eyes: '#312e81', hatType: 'band', hatColor: '#f43f5e', hatAccent: '#ffffff', hairStyle: 'bob', jacket: '#ec4899', shirt: '#fdf2f8', collar: '#be185d', pants: '#1e293b', shoes: '#db2777', sole: '#ffffff', hasBackpack: false },
-  { skin: '#f0c8a4', hair: '#cbd5e1', eyes: '#334155', hatType: 'none', hairStyle: 'neat', jacket: '#5b21b6', shirt: '#fef9c3', collar: '#ddd6fe', pants: '#334155', shoes: '#1e293b', sole: '#cbd5e1', hasBackpack: false },
-  { skin: '#f3c9a4', hair: '#3f2e21', eyes: '#14532d', hatType: 'beret', hatColor: '#15803d', hatAccent: '#facc15', hairStyle: 'spiky', jacket: '#16a34a', shirt: '#dcfce7', collar: '#eab308', pants: '#1e293b', shoes: '#78350f', sole: '#d6d3d1', hasBackpack: true, packColor: '#78350f', packAccent: '#eab308' },
-  { skin: '#f7d4b8', hair: '#0f766e', eyes: '#1e1b4b', hatType: 'none', hairStyle: 'spiky', jacket: '#7e22ce', shirt: '#f1f5f9', collar: '#f43f5e', pants: '#1e293b', shoes: '#9333ea', sole: '#ffffff', hasBackpack: false },
-  { skin: '#fde2cc', hair: '#fb7185', eyes: '#1e3a8a', hatType: 'band', hatColor: '#ffffff', hatAccent: '#f43f5e', hairStyle: 'long', jacket: '#f472b6', shirt: '#ffffff', collar: '#fce7f3', pants: '#fbcfe8', shoes: '#e11d48', sole: '#ffffff', hasBackpack: false },
-  { skin: '#e8b892', hair: '#451a03', eyes: '#1c1917', hatType: 'cap', hatColor: '#78350f', hatAccent: '#d97706', hairStyle: 'neat', jacket: '#4d7c0f', shirt: '#fef08a', collar: '#3f6212', pants: '#78350f', shoes: '#451a03', sole: '#a8a29e', hasBackpack: true, packColor: '#713f12', packAccent: '#65a30d' },
-  { skin: '#fad6b8', hair: '#6b3e26', eyes: '#1e293b', hatType: 'cap', hatColor: '#38bdf8', hatAccent: '#fde047', hairStyle: 'bob', jacket: '#eab308', shirt: '#ffffff', collar: '#38bdf8', pants: '#0284c7', shoes: '#ef4444', sole: '#ffffff', hasBackpack: true, packColor: '#ef4444', packAccent: '#fde047' },
-];
-
-function buildCharacterGeometries(arch) {
-  const skin = hexToRgb01(arch.skin);
-  const blush = [Math.min(1, skin[0] * 1.04), skin[1] * 0.72, skin[2] * 0.74];
-  const hair = hexToRgb01(arch.hair);
-  const eyes = hexToRgb01(arch.eyes);
-  const white = [0.98, 0.98, 1.0];
-  const jacket = hexToRgb01(arch.jacket);
-  const shirt = hexToRgb01(arch.shirt);
-  const collar = hexToRgb01(arch.collar || arch.jacket);
-  const pants = hexToRgb01(arch.pants);
-  const shoes = hexToRgb01(arch.shoes);
-  const sole = hexToRgb01(arch.sole || '#f8fafc');
-  const hatCol = hexToRgb01(arch.hatColor || arch.jacket);
-  const hatAcc = hexToRgb01(arch.hatAccent || '#ffffff');
-
-  const torso = new ChibiMeshBuilder();
-  addTaperedLimb(torso, 0, 6.8, 0, 3.65, 2.55, 13.5, 0, 3.15, 2.25, jacket, 14, true, true);
-  addRoundedBox(torso, 0, 10.2, 2.05, 1.45, 3.0, 0.48, shirt);
-  addTaperedLimb(torso, 0, 13.0, 0.05, 3.25, 2.35, 13.85, 0.05, 2.55, 2.0, collar, 12, false, true);
-  addTaperedLimb(torso, 0, 13.4, 0, 1.45, 1.45, 14.5, 0, 1.4, 1.4, skin, 10, false, false);
-  addEllipsoid(torso, 0, 6.9, 0, 3.4, 1.5, 2.35, pants, 8, 12);
-
-  if (arch.hasBackpack) {
-    const pCol = hexToRgb01(arch.packColor || '#1e3a8a');
-    const pAcc = hexToRgb01(arch.packAccent || '#ef4444');
-    addRoundedBox(torso, 0, 10.4, -2.85, 2.55, 2.55, 1.25, pCol);
-    addEllipsoid(torso, 0, 12.7, -2.85, 2.5, 0.85, 1.22, pAcc, 8, 12);
-    addRoundedBox(torso, 0, 9.4, -3.75, 1.75, 1.25, 0.55, pAcc);
-  }
-
-  const head = new ChibiMeshBuilder();
-  addEllipsoid(head, 0, 3.6, 0, 4.75, 4.45, 4.45, skin, 14, 18);
-  addEllipsoid(head, -4.65, 3.3, -0.1, 0.75, 1.05, 0.65, skin, 6, 8);
-  addEllipsoid(head, 4.65, 3.3, -0.1, 0.75, 1.05, 0.65, skin, 6, 8);
-  addEllipsoid(head, 0, 2.95, 4.42, 0.48, 0.42, 0.45, blush, 6, 8);
-  addEllipsoid(head, -2.75, 2.35, 3.82, 0.75, 0.45, 0.35, blush, 6, 8);
-  addEllipsoid(head, 2.75, 2.35, 3.82, 0.75, 0.45, 0.35, blush, 6, 8);
-
-  for (const side of [-1, 1]) {
-    const ex = side * 1.78;
-    addEllipsoid(head, ex, 3.35, 4.05, 0.92, 1.18, 0.42, white, 8, 10);
-    addEllipsoid(head, ex * 0.98, 3.32, 4.22, 0.66, 0.96, 0.4, eyes, 8, 10);
-    addEllipsoid(head, ex - 0.22, 3.68, 4.46, 0.25, 0.28, 0.25, white, 6, 6);
-    addRoundedBox(head, ex, 4.72, 4.12, 0.72, 0.16, 0.24, hair);
-  }
-
-  addEllipsoid(head, 0, 3.85, -0.35, 5.05, 4.72, 4.82, hair, 10, 14, 0.08 * Math.PI, 0.74 * Math.PI, 0.36 * Math.PI, 1.64 * Math.PI);
-
-  if (arch.hairStyle === 'bob' || arch.hairStyle === 'long') {
-    const lockLen = arch.hairStyle === 'long' ? 2.4 : 1.7;
-    addEllipsoid(head, -4.35, 2.4, 1.55, 0.95, lockLen, 1.35, hair, 8, 10);
-    addEllipsoid(head, 4.35, 2.4, 1.55, 0.95, lockLen, 1.35, hair, 8, 10);
-    if (arch.hairStyle === 'long') {
-      addEllipsoid(head, 0, 1.5, -3.9, 3.8, 2.4, 1.4, hair, 8, 12);
-    }
-  } else if (arch.hairStyle === 'spiky') {
-    addEllipsoid(head, -4.5, 3.9, 1.2, 1.05, 0.85, 1.15, hair, 6, 8);
-    addEllipsoid(head, 4.5, 3.9, 1.2, 1.05, 0.85, 1.15, hair, 6, 8);
-    addEllipsoid(head, 0, 2.6, -4.6, 2.6, 1.1, 1.1, hair, 6, 8);
-    addEllipsoid(head, -2.4, 3.0, -4.4, 1.3, 0.9, 1.0, hair, 6, 8);
-    addEllipsoid(head, 2.4, 3.0, -4.4, 1.3, 0.9, 1.0, hair, 6, 8);
-  }
-
-  if (arch.hatType === 'cap') {
-    addEllipsoid(head, 0, 4.25, 0.05, 5.18, 4.55, 5.05, hatCol, 10, 16, 0, 0.5 * Math.PI);
-    addEllipsoid(head, 0, 5.25, 2.65, 2.35, 1.65, 2.35, hatAcc, 8, 10);
-    addEllipsoid(head, 0, 4.75, 3.85, 4.15, 0.52, 2.85, hatCol, 8, 14);
-    addEllipsoid(head, 0, 4.66, 3.95, 3.75, 0.35, 2.55, hatAcc, 6, 12);
-  } else if (arch.hatType === 'beret') {
-    addEllipsoid(head, 0.35, 6.35, -0.15, 5.1, 2.35, 4.95, hatCol, 10, 16);
-    addEllipsoid(head, 0, 5.3, 0, 4.85, 0.75, 4.65, hatAcc, 6, 14);
-    addEllipsoid(head, -1.2, 5.35, 3.55, 2.4, 1.15, 1.35, hair, 8, 10);
-    addEllipsoid(head, 1.8, 5.45, 3.45, 1.9, 1.05, 1.25, hair, 8, 10);
-  } else {
-    addEllipsoid(head, 0, 4.35, -0.05, 5.15, 4.55, 4.95, hair, 10, 16, 0, 0.52 * Math.PI);
-    addEllipsoid(head, -1.35, 5.45, 3.45, 2.35, 1.35, 1.55, hair, 8, 10);
-    addEllipsoid(head, 1.65, 5.55, 3.35, 2.15, 1.25, 1.45, hair, 8, 10);
-    if (arch.hatType === 'band') {
-      addEllipsoid(head, 0, 4.65, 0.35, 5.32, 4.65, 2.05, hatCol, 8, 14, 0, 0.52 * Math.PI);
-    }
-  }
-
-  const arm = new ChibiMeshBuilder();
-  addEllipsoid(arm, 0, 0, 0, 1.38, 1.38, 1.38, jacket, 8, 10);
-  addTaperedLimb(arm, 0, -4.4, 0, 1.12, 1.12, 0.0, 0, 1.34, 1.34, jacket, 10, true, false);
-  addTaperedLimb(arm, 0, -4.85, 0, 1.18, 1.18, -4.3, 0, 1.18, 1.18, collar, 10, true, true);
-  addEllipsoid(arm, 0, -5.45, 0.1, 1.18, 1.18, 1.22, skin, 8, 10);
-
-  const leg = new ChibiMeshBuilder();
-  addTaperedLimb(leg, 0, -5.2, 0, 1.32, 1.32, 0.0, 0, 1.54, 1.54, pants, 10, true, true);
-  addEllipsoid(leg, 0, -5.95, 0.65, 1.58, 1.12, 2.35, shoes, 8, 12);
-  addRoundedBox(leg, 0, -6.72, 0.65, 1.52, 0.28, 2.28, sole);
-
-  return {
-    torso: torso.toBufferGeometry(),
-    head: head.toBufferGeometry(),
-    arm: arm.toBufferGeometry(),
-    leg: leg.toBufferGeometry(),
-  };
-}
-
-function createContactShadowTexture() {
-  const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
-  grad.addColorStop(0.0, 'rgba(12, 16, 32, 0.45)');
-  grad.addColorStop(0.55, 'rgba(12, 16, 32, 0.20)');
-  grad.addColorStop(1.0, 'rgba(12, 16, 32, 0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
 }
 
 function createFallbackSpriteTexture(capColor, jacketColor) {
@@ -442,16 +108,8 @@ export class RenderEngine {
     this._chunkRecords = new Map();       // chunk.key -> { chunkId, group, buildingGroup, buildingSlots, entries, overlayMesh }
     this._buildingTemplates = new Map();  // tplKey -> { failed, refCount, entries }
 
-    // Character Rig Caches & Live Instances (modular hook for Sprint 3 upgrades)
-    this._charGeoCache = new Map();       // 'player' | archIdx -> { torso, head, arm, leg }
-    this._charMaterial = null;
-    this._contactShadowTex = null;
-    this._contactShadowGeo = null;
-    this._contactShadowMat = null;
-    this._playerRigInstance = null;
-    this._npcInstances = new Map();       // npcKey -> { root, parts, shadow, ... }
-    this._playerYaw = 0;
-    this._playerYawInit = false;
+    // Expressive 3D Character System (delegated to CharacterSystem.js)
+    this.characterSystem = null;
 
     // Fallback 2.5D Sprite Resources
     this._fallbackGroup = new THREE.Group();
@@ -521,21 +179,10 @@ export class RenderEngine {
   }
 
   _initSharedAssets() {
-    this._charMaterial = new THREE.MeshStandardMaterial({
-      roughness: 0.78,
-      metalness: 0.0,
-      vertexColors: true,
-    });
-
-    this._contactShadowTex = createContactShadowTexture();
-    this._contactShadowGeo = new THREE.PlaneGeometry(1, 1);
-    this._contactShadowGeo.rotateX(-Math.PI * 0.5);
-    this._contactShadowMat = new THREE.MeshBasicMaterial({
-      map: this._contactShadowTex,
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false,
-    });
+    this.characterSystem = new CharacterSystem(
+      this.materialFactory.sharedUniforms,
+      this.characterGroup
+    );
 
     this._placeholderGeo = new THREE.BoxGeometry(28, 28, 28);
     this._placeholderGeo.translate(0, 14, 0);
@@ -562,9 +209,6 @@ export class RenderEngine {
       alphaTest: 0.1,
       side: THREE.DoubleSide,
     });
-
-    // Pre-build player chibi rig immediately
-    this._ensurePlayerInstance();
   }
 
   resize() {
@@ -889,7 +533,7 @@ export class RenderEngine {
       const z0 = -HALF_CHUNK + t.y * TILE_SIZE + 0.8;
       const x1 = x0 + TILE_SIZE - 1.6;
       const z1 = z0 + TILE_SIZE - 1.6;
-      const y = (t.elevation && t.elevation < 32 ? t.elevation * 8.0 : 0) + 1.2;
+      const y = elevationToWorldY(t.elevation, chunk, t.x, t.y) + 1.2;
       const beh = t.behavior || 0;
 
       if (beh >= 0x60 && beh <= 0x6f) {
@@ -972,214 +616,24 @@ export class RenderEngine {
   }
 
   // -------------------------------------------------------------------------
-  // Articulated 3D Chibi Characters (in modular this.characterGroup)
+  // Expressive 3D Chibi Characters (delegated to CharacterSystem)
   // -------------------------------------------------------------------------
 
-  _getOrCreateCharGeos(key) {
-    const existing = this._charGeoCache.get(key);
-    if (existing) return existing;
-
-    const arch =
-      key === 'player'
-        ? PLAYER_ARCHETYPE
-        : NPC_ARCHETYPES[Math.abs(Number(key) || 0) % NPC_ARCHETYPES.length];
-    const geos = buildCharacterGeometries(arch);
-    this._charGeoCache.set(key, geos);
-    return geos;
-  }
-
-  _createRigInstance(key) {
-    const geos = this._getOrCreateCharGeos(key);
-    const root = new THREE.Group();
-
-    const makePart = (geo) => {
-      const m = new THREE.Mesh(geo, this._charMaterial);
-      m.castShadow = true;
-      m.receiveShadow = true;
-      return m;
-    };
-
-    const torso = makePart(geos.torso);
-    const head = makePart(geos.head);
-    const leftArm = makePart(geos.arm);
-    const rightArm = makePart(geos.arm);
-    const leftLeg = makePart(geos.leg);
-    const rightLeg = makePart(geos.leg);
-
-    root.add(torso, head, leftArm, rightArm, leftLeg, rightLeg);
-
-    const shadow = new THREE.Mesh(this._contactShadowGeo, this._contactShadowMat);
-    shadow.userData.treatAsOpaque = true;
-    shadow.renderOrder = 3;
-
-    return { root, torso, head, leftArm, rightArm, leftLeg, rightLeg, shadow };
-  }
-
-  _ensurePlayerInstance() {
-    if (!this._playerRigInstance) {
-      this._playerRigInstance = this._createRigInstance('player');
-      this.characterGroup.add(this._playerRigInstance.root);
-      this.characterGroup.add(this._playerRigInstance.shadow);
-    }
-    return this._playerRigInstance;
-  }
-
-  _poseRigInstance(rig, wx, wy, wz, groundY, yaw, walkPhase, isMoving, isRunning, idleSeed, shadowRadius) {
-    const swingAmp = isMoving ? (isRunning ? 0.85 : 0.60) : 0.0;
-    const s = isMoving ? Math.sin(walkPhase * 1.45) : 0.0;
-    const bounce = isMoving
-      ? Math.abs(Math.sin(walkPhase * 1.45)) * (isRunning ? 1.35 : 0.85)
-      : Math.sin(this._elapsed * 2.4 + idleSeed) * 0.22;
-    const lean = isMoving ? (isRunning ? 0.13 : 0.06) : 0.0;
-
-    rig.root.position.set(wx, wy + bounce, wz);
-    rig.root.rotation.y = yaw;
-
-    rig.torso.rotation.set(lean, 0, 0);
-
-    const headTurn = isMoving
-      ? Math.sin(walkPhase * 0.725) * 0.05
-      : Math.sin(this._elapsed * 1.3 + idleSeed) * 0.08;
-    rig.head.position.set(0, 14.0, lean * 1.5);
-    rig.head.rotation.set(-lean * 0.35, headTurn, 0, 'YXZ');
-
-    rig.leftArm.position.set(4.15, 12.6, 0);
-    rig.leftArm.rotation.set(s * swingAmp, 0, 0.10);
-
-    rig.rightArm.position.set(-4.15, 12.6, 0);
-    rig.rightArm.rotation.set(-s * swingAmp, 0, -0.10);
-
-    rig.leftLeg.position.set(1.85, 7.0 - bounce * 0.35, 0);
-    rig.leftLeg.rotation.set(-s * swingAmp * 0.92, 0, 0);
-
-    rig.rightLeg.position.set(-1.85, 7.0 - bounce * 0.35, 0);
-    rig.rightLeg.rotation.set(s * swingAmp * 0.92, 0, 0);
-
-    rig.shadow.position.set(wx, groundY + 0.35, wz);
-    rig.shadow.scale.set(shadowRadius, 1, shadowRadius);
-  }
-
-  _updateCharacters(dt, playerState, activeChunks) {
+  _updateCharacters(dt, playerState, activeChunks, npcStates = null) {
     const use3D = Boolean(this.settings.characters3D);
     this._fallbackGroup.visible = !use3D;
+    this.characterSystem?.setVisible(use3D);
 
     if (!use3D) {
-      if (this._playerRigInstance) {
-        this._playerRigInstance.root.visible = false;
-        this._playerRigInstance.shadow.visible = false;
-      }
-      for (const npc of this._npcInstances.values()) {
-        npc.root.visible = false;
-        npc.shadow.visible = false;
-      }
-      return this._updateFallback25DSprites(playerState, activeChunks);
+      return this._updateFallback25DSprites(playerState, activeChunks, npcStates);
     }
 
-    let charCount = 0;
-
-    // 1. Player
-    if (playerState) {
-      charCount++;
-      const pRig = this._ensurePlayerInstance();
-      pRig.root.visible = true;
-      pRig.shadow.visible = true;
-
-      const targetYaw = facingToYaw(playerState.facing || 'south');
-      if (!this._playerYawInit) {
-        this._playerYaw = targetYaw;
-        this._playerYawInit = true;
-      } else {
-        this._playerYaw = lerpAngle(
-          this._playerYaw,
-          targetYaw,
-          1.0 - Math.exp(-Math.min(dt, 0.05) * 18.0)
-        );
-      }
-
-      const jumpH = playerState.jumpHeight || 0;
-      const shadowRad = Math.max(9.0, 14.5 - jumpH * 0.22);
-      this._poseRigInstance(
-        pRig,
-        playerState.x,
-        playerState.y + jumpH,
-        playerState.z,
-        playerState.y,
-        this._playerYaw,
-        playerState.walkPhase || 0,
-        Boolean(playerState.isMoving),
-        Boolean(playerState.isRunning),
-        0.0,
-        shadowRad
-      );
-    } else if (this._playerRigInstance) {
-      this._playerRigInstance.root.visible = false;
-      this._playerRigInstance.shadow.visible = false;
-    }
-
-    // 2. NPCs from active chunks
-    const activeNpcKeys = new Set();
-    for (const chunk of activeChunks) {
-      const npcs = chunk.events && Array.isArray(chunk.events.npcs) ? chunk.events.npcs : [];
-      for (let idx = 0; idx < npcs.length; idx++) {
-        const npc = npcs[idx];
-        if (
-          !chunk.isInterior &&
-          npc.matrix_x !== undefined &&
-          (npc.matrix_x !== chunk.mx || npc.matrix_y !== chunk.my)
-        ) {
-          continue;
-        }
-
-        const localTx = npc.local_x !== undefined ? npc.local_x : ((npc.x % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
-        const localTy = npc.local_y !== undefined ? npc.local_y : ((npc.y % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
-        const nwx = chunk.worldX - HALF_CHUNK + (localTx + 0.5) * TILE_SIZE;
-        const nwz = chunk.worldZ - HALF_CHUNK + (localTy + 0.5) * TILE_SIZE;
-        const rawElev = npc.elevation !== undefined ? npc.elevation : (npc.z || 0);
-        const nwy = rawElev > 0 && rawElev < 32 ? rawElev * 8.0 : 0;
-
-        const archIdx = Math.abs((npc.sprite_id || 0) * 31 + (npc.id || 0) * 7) % NPC_ARCHETYPES.length;
-        const npcKey = `${chunk.key}_${npc.id ?? idx}_${archIdx}`;
-        activeNpcKeys.add(npcKey);
-
-        let rig = this._npcInstances.get(npcKey);
-        if (!rig) {
-          rig = this._createRigInstance(archIdx);
-          this.characterGroup.add(rig.root);
-          this.characterGroup.add(rig.shadow);
-          this._npcInstances.set(npcKey, rig);
-        }
-        rig.root.visible = true;
-        rig.shadow.visible = true;
-
-        charCount++;
-        this._poseRigInstance(
-          rig,
-          nwx,
-          nwy,
-          nwz,
-          nwy,
-          facingToYaw(npc.facing),
-          0,
-          false,
-          false,
-          (npc.id || 0) * 1.7 + localTx * 0.5,
-          13.5
-        );
-      }
-    }
-
-    for (const [k, rig] of this._npcInstances.entries()) {
-      if (!activeNpcKeys.has(k)) {
-        this.characterGroup.remove(rig.root);
-        this.characterGroup.remove(rig.shadow);
-        this._npcInstances.delete(k);
-      }
-    }
-
-    return charCount;
+    return this.characterSystem
+      ? this.characterSystem.update(dt, playerState, npcStates, activeChunks)
+      : 0;
   }
 
-  _updateFallback25DSprites(playerState, activeChunks) {
+  _updateFallback25DSprites(playerState, activeChunks, npcStates = null) {
     while (this._fallbackGroup.children.length > 0) {
       this._fallbackGroup.remove(this._fallbackGroup.children[0]);
     }
@@ -1206,6 +660,13 @@ export class RenderEngine {
       );
     }
 
+    if (Array.isArray(npcStates)) {
+      for (const npc of npcStates) {
+        addBillboard(npc.x, npc.y, npc.z, 18, 27, this._npcSpriteMat);
+      }
+      return count;
+    }
+
     for (const chunk of activeChunks) {
       const npcs = chunk.events && Array.isArray(chunk.events.npcs) ? chunk.events.npcs : [];
       for (const npc of npcs) {
@@ -1214,8 +675,11 @@ export class RenderEngine {
         const localTy = npc.local_y !== undefined ? npc.local_y : ((npc.y % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
         const nwx = chunk.worldX - HALF_CHUNK + (localTx + 0.5) * TILE_SIZE;
         const nwz = chunk.worldZ - HALF_CHUNK + (localTy + 0.5) * TILE_SIZE;
-        const rawElev = npc.elevation !== undefined ? npc.elevation : 0;
-        const nwy = rawElev > 0 && rawElev < 32 ? rawElev * 8.0 : 0;
+        const elevInput =
+          npc.elevation_raw === 0 || npc.elevation === 0
+            ? 0
+            : (npc.elevation_raw ?? npc.elevation ?? 0);
+        const nwy = elevationToWorldY(elevInput, chunk, localTx, localTy);
         addBillboard(nwx, nwy, nwz, 18, 27, this._npcSpriteMat);
       }
     }
@@ -1257,7 +721,7 @@ export class RenderEngine {
     });
   }
 
-  render(dt, playerState) {
+  render(dt, playerState, npcStates = null) {
     if (!this.renderer || !this.postFX) return this._stats;
 
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.1);
@@ -1280,8 +744,8 @@ export class RenderEngine {
     this.buildingsGroup.visible = Boolean(this.settings.showBuildings);
     this.overlayGroup.visible = Boolean(this.settings.showCollisionOverlay);
 
-    // 2. Update articulated 3D characters & NPCs
-    const charsRendered = this._updateCharacters(clampedDt, playerState, activeChunks);
+    // 2. Update expressive 3D characters, NPCs & running dust particles
+    const charsRendered = this._updateCharacters(clampedDt, playerState, activeChunks, npcStates);
 
     // 3. Update CameraRig with smooth exponential damping & indoor framing
     this.cameraRig.update(clampedDt, playerState, {
@@ -1370,23 +834,14 @@ export class RenderEngine {
     }
     this._buildingTemplates.clear();
 
-    for (const geos of this._charGeoCache.values()) {
-      geos.torso.dispose();
-      geos.head.dispose();
-      geos.arm.dispose();
-      geos.leg.dispose();
-    }
-    this._charGeoCache.clear();
+    this.characterSystem?.dispose();
+    this.characterSystem = null;
 
     this.grassInstancer?.dispose();
     this.grassInstancer = null;
     this.materialFactory?.dispose();
     this.materialFactory = null;
 
-    this._charMaterial?.dispose();
-    this._contactShadowTex?.dispose();
-    this._contactShadowGeo?.dispose();
-    this._contactShadowMat?.dispose();
     this._placeholderGeo?.dispose();
     this._placeholderMat?.dispose();
     this._spriteGeo?.dispose();

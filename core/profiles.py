@@ -35,6 +35,11 @@ class RomProfile:
     # Pokemon / sprites NARCs
     pokemon_personal_narc: str
     pokemon_sprites_narc: str
+    # Dialogue & overworld NPC sprite NARCs + open-world flag defaults
+    dialogue_text_narc: str
+    overworld_sprites_table_narc: str
+    overworld_sprites_narc: str
+    default_world_flags: tuple[int, ...]
     # Default spawn in overworld
     start_chunk_id: int
     start_header_id: int
@@ -48,6 +53,7 @@ class RomProfile:
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["game_codes"] = list(self.game_codes)
+        data["default_world_flags"] = list(self.default_world_flags)
         return data
 
 
@@ -80,6 +86,10 @@ BW1_PROFILE = RomProfile(
     int_building_textures_narc="a/1/7/7",
     pokemon_personal_narc="a/0/1/6",
     pokemon_sprites_narc="a/0/0/4",
+    dialogue_text_narc="a/0/0/3",
+    overworld_sprites_table_narc="a/0/4/8",
+    overworld_sprites_narc="a/0/4/9",
+    default_world_flags=(),
     start_chunk_id=0,
     start_header_id=389,
     start_matrix_id=0,
@@ -119,6 +129,10 @@ BW2_STUB_PROFILE = RomProfile(
     int_building_textures_narc="a/1/7/5",
     pokemon_personal_narc="a/0/1/6",
     pokemon_sprites_narc="a/0/0/4",
+    dialogue_text_narc="a/0/0/3",
+    overworld_sprites_table_narc="a/0/4/8",
+    overworld_sprites_narc="a/0/4/9",
+    default_world_flags=(),
     start_chunk_id=0,
     start_header_id=0,
     start_matrix_id=0,
@@ -155,6 +169,10 @@ GEN4_STUB_PROFILE = RomProfile(
     int_building_textures_narc="fielddata/areadata/area_build_model/areabm_texset.narc",
     pokemon_personal_narc="poketool/personal/pl_personal.narc",
     pokemon_sprites_narc="poketool/pokegra/pl_pokegra.narc",
+    dialogue_text_narc="msgdata/pl_msg.narc",
+    overworld_sprites_table_narc="",
+    overworld_sprites_narc="",
+    default_world_flags=(),
     start_chunk_id=0,
     start_header_id=0,
     start_matrix_id=0,

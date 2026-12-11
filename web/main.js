@@ -4,7 +4,8 @@
  */
 
 import { WorldStreamer } from './engine/streamer.js';
-import { OverworldPhysics } from './engine/physics.js';
+import { OverworldPhysics, FIXED_DT, MAX_SUB_STEPS } from './engine/physics.js';
+import { NpcManager } from './engine/entities.js';
 import { HD3DRenderer } from './engine/renderer3d.js';
 import { RenderEngine } from './engine/render/RenderEngine.js';
 import { SecondScreenUI } from './ui/second_screen.js';
@@ -75,9 +76,17 @@ class RunnerApp {
     this.elBtnHideHints = document.getElementById('btn-hide-hints');
     this.elToast = document.getElementById('hud-toast');
 
+    // Cozy NPC Dialogue Box elements
+    this.elDialogueBox = document.getElementById('npc-dialogue-box');
+    this.elDialogueSpeaker = document.getElementById('npc-dialogue-speaker');
+    this.elDialogueZone = document.getElementById('npc-dialogue-zone');
+    this.elDialogueText = document.getElementById('npc-dialogue-text');
+    this.elBtnCloseDialogue = document.getElementById('btn-close-dialogue');
+
     this.status = null;
     this.worldData = null;
     this.streamer = null;
+    this.npcManager = null;
     this.physics = null;
     this.renderer = null;
     this.ui = null;
@@ -85,6 +94,9 @@ class RunnerApp {
 
     this.ready = false;
     this.isTransitioning = false;
+    this.dialogueOpen = false;
+    this._activeDialogue = null;
+    this._hintsHiddenManually = false;
     this.stepsSinceBattle = 0;
     this._encounterPending = false;
     this.lastOverworldPos = { mx: 24, my: 22, tileX: 16, tileY: 16, chunkId: 0 };
@@ -95,6 +107,7 @@ class RunnerApp {
     this._fpsFrames = 0;
     this._fpsAccum = 0;
     this._lastFrameTime = 0;
+    this._accumulator = 0;
     this._rafId = 0;
 
     window.addEventListener('error', (e) => {
@@ -138,10 +151,20 @@ class RunnerApp {
 
       this._setBootStatus('Inicializando streaming de mundo Teselia...');
       this.streamer = new WorldStreamer({
-        onChunkLoaded: () => this._refreshZoneHud(),
-        onMatrixChanged: () => this._refreshZoneHud(),
+        onChunkLoaded: () => {
+          this.npcManager?.syncChunks(this.streamer.getActiveChunks());
+          this._refreshZoneHud();
+        },
+        onChunkUnloaded: () => {
+          this.npcManager?.syncChunks(this.streamer.getActiveChunks());
+        },
+        onMatrixChanged: () => {
+          this.npcManager?.syncChunks(this.streamer.getActiveChunks());
+          this._refreshZoneHud();
+        },
       });
       await this.streamer.init(worldData);
+      this.npcManager = new NpcManager(this.streamer);
 
       const urlParams = new URLSearchParams(window.location.search);
       const useLegacyEngine = urlParams.get('engine') === 'legacy';
@@ -157,6 +180,7 @@ class RunnerApp {
       this.renderer.attachCameraControls(this.canvas);
 
       this.physics = new OverworldPhysics(this.streamer, {
+        npcManager: this.npcManager,
         onWarp: (warp) => this.handleWarp(warp),
         onZoneChange: (zoneInfo) => {
           if (zoneInfo?.locationName) {
@@ -196,7 +220,10 @@ class RunnerApp {
         onWarp: (warp) => this.handleWarp(warp),
         onReturnOverworld: () => this.returnToOverworld(),
         onToggle: (open) => {
-          if (open) this.physics?.clearInputs();
+          if (open) {
+            this.closeDialogue();
+            this.physics?.clearInputs();
+          }
         },
       });
 
@@ -219,6 +246,7 @@ class RunnerApp {
       // Determine spawn in Pueblo Arcilla (Chunk 0)
       this._setBootStatus('Cargando Pueblo Arcilla (Chunk #0)...');
       await this._spawnInitialPlayer();
+      this.npcManager?.syncChunks(this.streamer.getActiveChunks());
 
       this._bindGlobalEvents();
       this._exposeDebugHandle();
@@ -228,8 +256,9 @@ class RunnerApp {
       this.elBootOverlay?.classList.add('fade-out');
       setTimeout(() => this.elBootOverlay?.classList.add('hidden'), 300);
 
-      // Start 60fps loop
+      // Start 60Hz fixed-timestep game loop
       this._lastFrameTime = performance.now();
+      this._accumulator = 0;
       this._rafId = requestAnimationFrame((t) => this._loop(t));
     } catch (err) {
       this.errors.push(err?.message || String(err));
@@ -271,7 +300,12 @@ class RunnerApp {
     });
 
     this.elBtnHideHints?.addEventListener('click', () => {
+      this._hintsHiddenManually = true;
       this.elHudControls?.classList.add('hidden');
+    });
+
+    this.elBtnCloseDialogue?.addEventListener('click', () => {
+      this.closeDialogue();
     });
 
     window.addEventListener('keydown', (e) => {
@@ -279,6 +313,11 @@ class RunnerApp {
       const isTyping = targetTag === 'INPUT' || targetTag === 'TEXTAREA';
 
       if (e.code === 'Escape') {
+        if (this.dialogueOpen) {
+          e.preventDefault();
+          this.closeDialogue();
+          return;
+        }
         if (this.ui?.isOpen) {
           e.preventDefault();
           this.ui.close();
@@ -288,11 +327,30 @@ class RunnerApp {
 
       if (e.code === 'Tab') {
         e.preventDefault();
+        this.closeDialogue();
         this.ui?.toggle();
         return;
       }
 
       if (isTyping) return;
+
+      if (e.code === 'KeyE' || e.code === 'Space' || e.code === 'Enter') {
+        if (this.dialogueOpen) {
+          e.preventDefault();
+          if (!e.repeat) this.closeDialogue();
+          return;
+        }
+        if (!this.ui?.isOpen && !this.battleUI?.isActive && !this.isTransitioning) {
+          const allowNoclipFly = this.physics?.noclip && (e.code === 'Space' || e.code === 'KeyE');
+          if (!allowNoclipFly) {
+            e.preventDefault();
+            if (!e.repeat) this.interactNpc();
+            return;
+          }
+        }
+      }
+
+      if (this.dialogueOpen) return;
 
       if (e.code === 'KeyM') {
         e.preventDefault();
@@ -329,11 +387,12 @@ class RunnerApp {
 
       if (e.code === 'KeyH') {
         this.elHudControls?.classList.toggle('hidden');
+        this._hintsHiddenManually = Boolean(this.elHudControls?.classList.contains('hidden'));
         return;
       }
 
-      // Forward movement keys to physics when 2nd screen & battle are closed
-      if (!this.ui?.isOpen && !this.battleUI?.isActive) {
+      // Forward movement keys to physics when 2nd screen, battle & dialogue are closed
+      if (!this.ui?.isOpen && !this.battleUI?.isActive && !this.dialogueOpen) {
         this.physics?.setKey(e.code, true);
       }
     });
@@ -341,6 +400,41 @@ class RunnerApp {
     window.addEventListener('keyup', (e) => {
       this.physics?.setKey(e.code, false);
     });
+  }
+
+  interactNpc() {
+    if (!this.ready || this.isTransitioning || this.battleUI?.isActive || this.ui?.isOpen) {
+      return null;
+    }
+    const playerState = this.physics?.getState();
+    const res = this.npcManager?.interactFacing(playerState, this.streamer);
+    if (!res) return null;
+
+    this.physics?.clearInputs();
+    this.dialogueOpen = true;
+    this._activeDialogue = res;
+
+    const speaker = res.npc?.spriteId !== undefined
+      ? `Habitante de Teselia · #${res.npc.id ?? 0}`
+      : 'Habitante de Teselia';
+    if (this.elDialogueSpeaker) this.elDialogueSpeaker.textContent = speaker;
+    if (this.elDialogueZone) this.elDialogueZone.textContent = res.npc?.zoneName || 'Teselia';
+    if (this.elDialogueText) this.elDialogueText.textContent = res.text;
+    this.elDialogueBox?.classList.remove('hidden');
+    this.elHudControls?.classList.add('hidden');
+    return res;
+  }
+
+  closeDialogue() {
+    if (!this.dialogueOpen && this.elDialogueBox?.classList.contains('hidden')) {
+      return;
+    }
+    this.dialogueOpen = false;
+    this._activeDialogue = null;
+    this.elDialogueBox?.classList.add('hidden');
+    if (!this._hintsHiddenManually) {
+      this.elHudControls?.classList.remove('hidden');
+    }
   }
 
   applyHDSettings(partial) {
@@ -374,11 +468,14 @@ class RunnerApp {
   async _withWarpFade(fn) {
     if (this.isTransitioning) return;
     this.isTransitioning = true;
+    this.closeDialogue();
     this.physics?.clearInputs();
     this.elWarpFade?.classList.add('active');
     await sleep(190);
     try {
       await fn();
+      this.npcManager?.syncChunks(this.streamer.getActiveChunks());
+      this._accumulator = 0;
     } finally {
       await sleep(90);
       this.elWarpFade?.classList.remove('active');
@@ -547,17 +644,36 @@ class RunnerApp {
   _loop(now) {
     this._rafId = requestAnimationFrame((t) => this._loop(t));
 
-    const dt = Math.min(0.05, Math.max(0.001, (now - this._lastFrameTime) / 1000));
+    const rawDt = Math.max(0, (now - this._lastFrameTime) / 1000);
     this._lastFrameTime = now;
+    const clampedDt = Math.min(rawDt, 0.05);
 
     if (!this.isTransitioning && !this.battleUI?.isActive && this.physics && this.renderer) {
+      this._accumulator += clampedDt;
       const yaw = this.renderer.getCameraYaw ? this.renderer.getCameraYaw() : 0;
-      this.physics.update(dt, yaw);
+      let subSteps = 0;
+      while (this._accumulator >= FIXED_DT && subSteps < MAX_SUB_STEPS) {
+        if (!this.dialogueOpen && !this.ui?.isOpen) {
+          this.physics.stepFixed(FIXED_DT, yaw);
+        } else {
+          this.physics.syncPrevToCurr();
+        }
+        this.npcManager?.update(FIXED_DT, this.physics.getState(), {
+          paused: this.dialogueOpen || Boolean(this.ui?.isOpen),
+        });
+        this._accumulator -= FIXED_DT;
+        subSteps++;
+      }
+      if (subSteps >= MAX_SUB_STEPS && this._accumulator > FIXED_DT) {
+        this._accumulator = 0;
+      }
     }
 
-    const playerState = this.physics?.getState();
+    const alpha = this._accumulator / FIXED_DT;
+    const playerState = this.physics?.getInterpolatedState(alpha) || this.physics?.getState();
+    const npcStates = this.npcManager?.getRenderStates(alpha) || [];
     if (this.renderer && playerState) {
-      this.renderer.render(dt, playerState);
+      this.renderer.render(Math.max(0.001, clampedDt), playerState, npcStates);
     }
 
     // Update live coordinates & UI
@@ -576,7 +692,7 @@ class RunnerApp {
 
     // FPS counter
     this._fpsFrames++;
-    this._fpsAccum += dt;
+    this._fpsAccum += Math.min(rawDt, 0.25);
     if (this._fpsAccum >= 0.4) {
       const fps = Math.round(this._fpsFrames / this._fpsAccum);
       if (this.elFps) this.elFps.textContent = `${fps} FPS`;
@@ -606,6 +722,7 @@ class RunnerApp {
   async triggerWildEncounter(terrain = 'grass') {
     if (this._encounterPending || this.battleUI?.isActive) return;
     this._encounterPending = true;
+    this.closeDialogue();
     this.physics?.clearInputs();
 
     try {
@@ -645,6 +762,7 @@ class RunnerApp {
     window.__RUNNER__ = {
       app: this,
       streamer: this.streamer,
+      npcManager: this.npcManager,
       physics: this.physics,
       renderer: this.renderer,
       ui: this.ui,
@@ -662,6 +780,9 @@ class RunnerApp {
           ready: this.ready,
           player,
           zone,
+          npcCount: this.npcManager ? this.npcManager.getNpcCount() : 0,
+          dialogueOpen: this.dialogueOpen,
+          activeDialogue: this._activeDialogue,
           hdSettings: this.renderer?.getHDSettings() || null,
           rendererStats: this.renderer?.getStats() || null,
           streamerStats: this.streamer?.getStats() || null,
@@ -670,6 +791,8 @@ class RunnerApp {
           errors: this.errors,
         };
       },
+      interactNpc: () => this.interactNpc(),
+      closeDialogue: () => this.closeDialogue(),
       fastTravel: (dest) => this.fastTravel(dest),
       triggerWarp: (warp) => this.handleWarp(warp),
       returnToOverworld: () => this.returnToOverworld(),

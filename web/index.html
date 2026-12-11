@@ -102,6 +102,7 @@
     <section id="hud-controls" class="glass-surface" aria-label="Atajos de teclado">
       <div class="hint-item"><kbd>WASD</kbd><span>Mover</span></div>
       <div class="hint-item"><kbd>Shift</kbd><span>Correr</span></div>
+      <div class="hint-item"><kbd>E</kbd><span>Hablar</span></div>
       <div class="hint-item"><kbd>C</kbd><span>Cámara</span></div>
       <div class="hint-item"><kbd>T</kbd><span>Hora</span></div>
       <div class="hint-item"><kbd>V</kbd><span>Noclip</span></div>
@@ -112,6 +113,31 @@
           <path d="m6 6 12 12"></path>
         </svg>
       </button>
+    </section>
+
+    <!-- Bottom-Center Cozy NPC Dialogue Box -->
+    <section id="npc-dialogue-box" class="hidden" role="dialog" aria-live="polite" aria-label="Diálogo de personaje">
+      <div class="npc-dialogue-header">
+        <div class="npc-dialogue-speaker-wrap">
+          <span class="npc-dialogue-badge" aria-hidden="true">
+            <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            </svg>
+          </span>
+          <span id="npc-dialogue-speaker" class="npc-dialogue-speaker">Habitante de Teselia</span>
+        </div>
+        <span id="npc-dialogue-zone" class="npc-dialogue-zone mono">Teselia</span>
+      </div>
+      <p id="npc-dialogue-text" class="npc-dialogue-text"></p>
+      <div class="npc-dialogue-footer">
+        <span class="npc-dialogue-hint"><kbd>E</kbd> / <kbd>Espacio</kbd> continuar</span>
+        <button type="button" id="btn-close-dialogue" class="npc-dialogue-continue" aria-label="Cerrar diálogo">
+          <span>Cerrar</span>
+          <svg class="icon icon-xs npc-caret-bob" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </button>
+      </div>
     </section>
   </div>
 

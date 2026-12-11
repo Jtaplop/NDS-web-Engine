@@ -1,9 +1,13 @@
 /**
- * OverworldPhysics — Gen 5 Tile-Grid Movement, Ledges, Elevation, Warps & Noclip Flight
+ * OverworldPhysics — Gen 5 Tile-Grid Movement, 60Hz Fixed Timestep + Interpolation,
+ * Ledges, Elevation, 3D Occupancy Checks, Warps & Noclip Flight.
  * Zero external dependencies. Pure ES6 module.
  */
 
-import { CHUNK_SIZE, HALF_CHUNK, TILE_SIZE, GRID_SIZE } from './streamer.js';
+import { HALF_CHUNK, CHUNK_SIZE, TILE_SIZE, GRID_SIZE } from './streamer.js';
+
+export const FIXED_DT = 1 / 60;
+export const MAX_SUB_STEPS = 4;
 
 const TALL_GRASS_BEHAVIORS = new Set([2, 3, 4, 5, 6, 7, 11, 12, 13]);
 
@@ -27,28 +31,81 @@ function isDoorBehavior(beh) {
 }
 
 /**
- * Convert raw NDS sec 1 elevation u16 to world Y units.
- * In Gen 5, tile elevation is stored in 16-bit units (often 0, 1, 2... or multiples of 0x10 / 0x20).
- * We clamp & scale conservatively so terrain alignment stays grounded.
+ * Convert raw NDS sec 1 or NPC elevation u16 to world Y units.
+ * If elevation is 0 / unset / 0xffff and a chunk + tile (tx, ty) are provided,
+ * falls back to querying chunk.tileGrid at (tx, ty) so entities stay grounded on stairs & bridges.
+ *
+ * @param {number} elevation
+ * @param {object|null} [chunk=null]
+ * @param {number|null} [tx=null]
+ * @param {number|null} [ty=null]
+ * @returns {number}
  */
-export function elevationToWorldY(elevation) {
-  if (!elevation || elevation === 0xffff) return 0;
+export function elevationToWorldY(elevation, chunk = null, tx = null, ty = null) {
+  let raw = elevation;
+  if (
+    (raw === undefined || raw === null || raw === 0 || raw === 0xffff) &&
+    chunk &&
+    chunk.tileGrid &&
+    tx !== null &&
+    ty !== null
+  ) {
+    const w = (chunk.data && chunk.data.width) || GRID_SIZE;
+    const h = (chunk.data && chunk.data.height) || GRID_SIZE;
+    const ix = Math.floor(tx);
+    const iy = Math.floor(ty);
+    if (ix >= 0 && ix < w && iy >= 0 && iy < h) {
+      const tile = chunk.tileGrid[iy * w + ix];
+      if (tile && tile.elevation !== undefined && tile.elevation !== null && tile.elevation !== 0xffff) {
+        raw = tile.elevation;
+      }
+    }
+  }
+
+  if (!raw || raw === 0xffff) return 0;
   // Signed 16-bit check
-  const signed = elevation > 0x7fff ? elevation - 0x10000 : elevation;
+  const signed = raw > 0x7fff ? raw - 0x10000 : raw;
   if (Math.abs(signed) <= 32) {
     return signed * 8.0;
   }
   // Fixed-point style (e.g. 256 = 16 units)
-  return (signed / 16.0);
+  return signed / 16.0;
+}
+
+function createStateSnapshot() {
+  return {
+    x: 0,
+    y: 0,
+    z: 0,
+    mx: 0,
+    my: 0,
+    tileX: 16,
+    tileY: 16,
+    facing: 'south',
+    isMoving: false,
+    isRunning: false,
+    isJumping: false,
+    jumpHeight: 0,
+    inTallGrass: false,
+    walkPhase: 0,
+    noclip: false,
+    stepCount: 0,
+  };
 }
 
 export class OverworldPhysics {
   constructor(streamer, callbacks = {}) {
     this.streamer = streamer;
+    this.npcManager = callbacks.npcManager || null;
     this.onWarp = callbacks.onWarp || null;
     this.onZoneChange = callbacks.onZoneChange || null;
     this.onStep = callbacks.onStep || null;
     this.onGrassRustle = callbacks.onGrassRustle || null;
+
+    // Fixed timestep parameters
+    this.FIXED_DT = FIXED_DT;
+    this.maxSubSteps = MAX_SUB_STEPS;
+    this._accumulator = 0;
 
     // Discrete grid coordinates
     this.mx = 0;
@@ -101,6 +158,66 @@ export class OverworldPhysics {
     this.ledgeDuration = 0.34;
     this.noclipSpeed = 240.0; // world units/sec
     this.noclipBoostSpeed = 560.0;
+
+    // Pre-allocated state objects for zero-allocation hot loop
+    this._prevState = createStateSnapshot();
+    this._currState = createStateSnapshot();
+    this._interpState = createStateSnapshot();
+    this._inputVec = { ix: 0, iz: 0 };
+    this._offsetScratch = { mx: 0, my: 0, tileX: 0, tileY: 0 };
+    this._ledgeLandingScratch = { mx: 0, my: 0, tileX: 0, tileY: 0 };
+    this._walkResultScratch = { allowed: false, tile: null, isLedge: false, isDoor: false, ledge: null };
+    this._worldPosScratch = { x: 0, z: 0 };
+  }
+
+  setNpcManager(npcManager) {
+    this.npcManager = npcManager || null;
+  }
+
+  _syncStateSnapshot(target) {
+    target.x = this.x;
+    target.y = this.y;
+    target.z = this.z;
+    target.mx = this.mx;
+    target.my = this.my;
+    target.tileX = this.tileX;
+    target.tileY = this.tileY;
+    target.facing = this.facing;
+    target.isMoving = this.isMoving;
+    target.isRunning = this.isRunning;
+    target.isJumping = this.isJumping;
+    target.jumpHeight = this.jumpHeight;
+    target.inTallGrass = this.inTallGrass;
+    target.walkPhase = this.walkPhase;
+    target.noclip = this.noclip;
+    target.stepCount = this._stepCount;
+    return target;
+  }
+
+  syncPrevToCurr() {
+    this._syncStateSnapshot(this._currState);
+    this._syncStateSnapshot(this._prevState);
+  }
+
+  _snapshotPrevFromCurr() {
+    const p = this._prevState;
+    const c = this._currState;
+    p.x = c.x;
+    p.y = c.y;
+    p.z = c.z;
+    p.mx = c.mx;
+    p.my = c.my;
+    p.tileX = c.tileX;
+    p.tileY = c.tileY;
+    p.facing = c.facing;
+    p.isMoving = c.isMoving;
+    p.isRunning = c.isRunning;
+    p.isJumping = c.isJumping;
+    p.jumpHeight = c.jumpHeight;
+    p.inTallGrass = c.inTallGrass;
+    p.walkPhase = c.walkPhase;
+    p.noclip = c.noclip;
+    p.stepCount = c.stepCount;
   }
 
   /**
@@ -114,8 +231,9 @@ export class OverworldPhysics {
     this.facing = facing || 'south';
 
     const world = this.streamer.matrixTileToWorld(this.mx, this.my, this.tileX, this.tileY);
+    const ch = this.streamer.getChunkAtMatrix(this.mx, this.my);
     const tile = this.streamer.getTileAt(this.mx, this.my, this.tileX, this.tileY);
-    const targetY = tile ? elevationToWorldY(tile.elevation) : 0;
+    const targetY = tile ? elevationToWorldY(tile.elevation, ch, this.tileX, this.tileY) : 0;
 
     this.x = world.x;
     this.y = targetY;
@@ -128,6 +246,10 @@ export class OverworldPhysics {
     this.jumpHeight = 0;
     this.inTallGrass = !!(tile && TALL_GRASS_BEHAVIORS.has(tile.behavior));
     this._warpCooldown = 1.0;
+    this._accumulator = 0;
+
+    this.syncPrevToCurr();
+    this._syncStateSnapshot(this._interpState);
 
     this.streamer.updateFocus(this.mx, this.my);
     this._checkZoneChanged();
@@ -143,7 +265,15 @@ export class OverworldPhysics {
     this.tileX = pos.tileX;
     this.tileY = pos.tileY;
     this._moveActive = false;
+    this._moveT = 0;
     this.isMoving = false;
+    this.isJumping = false;
+    this.jumpHeight = 0;
+    this._accumulator = 0;
+
+    this.syncPrevToCurr();
+    this._syncStateSnapshot(this._interpState);
+
     this.streamer.updateFocus(this.mx, this.my);
     this._checkZoneChanged();
   }
@@ -160,6 +290,7 @@ export class OverworldPhysics {
       this._moveActive = false;
       this.isJumping = false;
       this.jumpHeight = 0;
+      this.syncPrevToCurr();
     }
   }
 
@@ -191,7 +322,9 @@ export class OverworldPhysics {
     if (this._keys.has('KeyS') || this._keys.has('ArrowDown')) iz += 1;
     if (this._keys.has('KeyA') || this._keys.has('ArrowLeft')) ix -= 1;
     if (this._keys.has('KeyD') || this._keys.has('ArrowRight')) ix += 1;
-    return { ix, iz };
+    this._inputVec.ix = ix;
+    this._inputVec.iz = iz;
+    return this._inputVec;
   }
 
   /**
@@ -216,7 +349,7 @@ export class OverworldPhysics {
   /**
    * Step a discrete tile coordinate by (dx, dy), seamlessly wrapping across chunk boundaries.
    */
-  _offsetTile(mx, my, tileX, tileY, dx, dy) {
+  _offsetTile(mx, my, tileX, tileY, dx, dy, out = null) {
     let nmx = mx;
     let nmy = my;
     let ntx = tileX + dx;
@@ -238,82 +371,147 @@ export class OverworldPhysics {
       nty -= GRID_SIZE;
       nmy += 1;
     }
-    return { mx: nmx, my: nmy, tileX: ntx, tileY: nty };
+    const target = out || { mx: 0, my: 0, tileX: 0, tileY: 0 };
+    target.mx = nmx;
+    target.my = nmy;
+    target.tileX = ntx;
+    target.tileY = nty;
+    return target;
+  }
+
+  _matrixTileToWorldZeroAlloc(mx, my, tileX, tileY, out) {
+    out.x = mx * CHUNK_SIZE - HALF_CHUNK + (tileX + 0.5) * TILE_SIZE;
+    out.z = my * CHUNK_SIZE - HALF_CHUNK + (tileY + 0.5) * TILE_SIZE;
+    return out;
   }
 
   _canWalkInto(mx, my, tileX, tileY, moveDir) {
+    const res = this._walkResultScratch;
+    res.allowed = false;
+    res.tile = null;
+    res.isLedge = false;
+    res.isDoor = false;
+    res.ledge = null;
+
     const cell = this.streamer.getMatrixCell(mx, my);
     if (!cell || cell.chunk_id === null || cell.chunk_id === undefined) {
-      return { allowed: false };
+      return res;
     }
 
+    const ch = this.streamer.getChunkAtMatrix(mx, my);
     const tile = this.streamer.getTileAt(mx, my, tileX, tileY);
     if (!tile) {
       // Chunk still loading or has no sec 1 grid
-      const ch = this.streamer.getChunkAtMatrix(mx, my);
       if (ch && ch.ready && (!ch.data || !ch.data.tiles || ch.data.tiles.length === 0)) {
-        // Chunk has no permission grid (allow free walking inside it)
-        return { allowed: true, tile: null, isLedge: false };
+        if (!this.noclip && this.npcManager && this.npcManager.isOccupiedByNpc(mx, my, tileX, tileY, this.y)) {
+          return res;
+        }
+        res.allowed = true;
+        return res;
       }
-      return { allowed: false };
+      return res;
     }
 
     const beh = tile.behavior || 0;
+    const targetY = elevationToWorldY(tile.elevation, ch, tileX, tileY);
 
     // Check 1-way ledge
     if (LEDGE_DIRS[beh]) {
       const ledge = LEDGE_DIRS[beh];
       if (ledge.dir === moveDir) {
-        return { allowed: true, tile, isLedge: true, ledge };
+        if (!this.noclip && this.npcManager && this.npcManager.isOccupiedByNpc(mx, my, tileX, tileY, targetY)) {
+          return res;
+        }
+        res.allowed = true;
+        res.tile = tile;
+        res.isLedge = true;
+        res.ledge = ledge;
+        return res;
       }
-      return { allowed: false };
+      return res;
     }
 
     // Allow stepping onto doors/warps even if collision bit is set
     if (isDoorBehavior(beh)) {
-      return { allowed: true, tile, isLedge: false, isDoor: true };
+      if (!this.noclip && this.npcManager && this.npcManager.isOccupiedByNpc(mx, my, tileX, tileY, targetY)) {
+        return res;
+      }
+      res.allowed = true;
+      res.tile = tile;
+      res.isDoor = true;
+      return res;
     }
 
     const blocked = !tile.walkable || (tile.collision & 1) !== 0;
     if (blocked) {
-      return { allowed: false };
+      return res;
     }
 
-    return { allowed: true, tile, isLedge: false };
+    // 3D Elevation-Band NPC Occupancy Check
+    if (!this.noclip && this.npcManager && this.npcManager.isOccupiedByNpc(mx, my, tileX, tileY, targetY)) {
+      return res;
+    }
+
+    res.allowed = true;
+    res.tile = tile;
+    return res;
   }
 
-  update(dt, cameraYaw = 0) {
-    const clampedDt = Math.min(Math.max(dt, 0), 0.05);
+  /**
+   * Advance one deterministic 60Hz physics substep.
+   */
+  stepFixed(fixedDt = FIXED_DT, cameraYaw = 0) {
+    this._snapshotPrevFromCurr();
+
     if (this._warpCooldown > 0) {
-      this._warpCooldown = Math.max(0, this._warpCooldown - clampedDt);
+      this._warpCooldown = Math.max(0, this._warpCooldown - fixedDt);
     }
 
     this.isRunning = this._isRunHeld();
 
     if (this.noclip) {
-      this._updateNoclip(clampedDt, cameraYaw);
-      return this.getState();
+      this._updateNoclip(fixedDt, cameraYaw);
+      return this._syncStateSnapshot(this._currState);
     }
 
     // Advance active tile-to-tile interpolation
     if (this._moveActive) {
-      this._moveT += clampedDt / this._moveDuration;
-      const t = Math.min(1.0, this._moveT);
+      this._moveT += fixedDt / this._moveDuration;
+      const t = this._moveT >= 1.0 ? 1.0 : this._moveT;
 
       this.x = this._startX + (this._targetX - this._startX) * t;
       this.y = this._startY + (this._targetY - this._startY) * t;
       this.z = this._startZ + (this._targetZ - this._startZ) * t;
       this.jumpHeight = this._jumpArcHeight > 0 ? Math.sin(t * Math.PI) * this._jumpArcHeight : 0;
-      this.walkPhase += clampedDt * (this.isRunning ? 15.0 : 9.5);
+      this.walkPhase += fixedDt * (this.isRunning ? 15.0 : 9.5);
       this.isMoving = true;
 
-      if (t >= 1.0) {
+      if (this._moveT >= 1.0) {
+        const overshootSec = Math.max(0, (this._moveT - 1.0) * this._moveDuration);
         this._finishStep();
-      }
-    }
 
-    // Start a new step immediately if idle (or chained seamlessly on arrival)
-    if (!this._moveActive) {
+        // Seamlessly chain next step using any sub-tick overshoot so velocity stays uniform
+        if (!this._moveActive) {
+          const dir = this._getDesiredDirection(cameraYaw);
+          if (dir) {
+            this.facing = dir;
+            this._tryStartStep(dir);
+            if (this._moveActive && overshootSec > 0) {
+              const frac = Math.min(0.45, overshootSec / this._moveDuration);
+              this._moveT = frac;
+              this.x = this._startX + (this._targetX - this._startX) * frac;
+              this.y = this._startY + (this._targetY - this._startY) * frac;
+              this.z = this._startZ + (this._targetZ - this._startZ) * frac;
+              this.jumpHeight = this._jumpArcHeight > 0 ? Math.sin(frac * Math.PI) * this._jumpArcHeight : 0;
+            }
+          } else {
+            this.isMoving = false;
+            this.isJumping = false;
+            this.jumpHeight = 0;
+          }
+        }
+      }
+    } else {
       const dir = this._getDesiredDirection(cameraYaw);
       if (dir) {
         this.facing = dir;
@@ -325,16 +523,64 @@ export class OverworldPhysics {
       }
     }
 
-    return this.getState();
+    return this._syncStateSnapshot(this._currState);
+  }
+
+  /**
+   * Backward-compatible rawDt update wrapper using a clamped 60Hz accumulator.
+   */
+  update(rawDt, cameraYaw = 0) {
+    const clampedDt = Math.min(Math.max(rawDt || 0, 0), 0.05);
+    this._accumulator += clampedDt;
+
+    let subSteps = 0;
+    while (this._accumulator >= FIXED_DT && subSteps < MAX_SUB_STEPS) {
+      this.stepFixed(FIXED_DT, cameraYaw);
+      this._accumulator -= FIXED_DT;
+      subSteps++;
+    }
+    if (subSteps >= MAX_SUB_STEPS && this._accumulator > FIXED_DT) {
+      this._accumulator = 0;
+    }
+
+    return this.getInterpolatedState(this._accumulator / FIXED_DT);
+  }
+
+  /**
+   * Return visually interpolated state between prevState and currState (zero allocations).
+   */
+  getInterpolatedState(alpha = 1.0) {
+    const a = alpha <= 0 ? 0 : alpha >= 1 ? 1 : alpha;
+    const p = this._prevState;
+    const c = this._currState;
+    const out = this._interpState;
+
+    out.x = p.x + (c.x - p.x) * a;
+    out.y = p.y + (c.y - p.y) * a;
+    out.z = p.z + (c.z - p.z) * a;
+    out.jumpHeight = p.jumpHeight + (c.jumpHeight - p.jumpHeight) * a;
+    out.walkPhase = p.walkPhase + (c.walkPhase - p.walkPhase) * a;
+
+    out.mx = c.mx;
+    out.my = c.my;
+    out.tileX = c.tileX;
+    out.tileY = c.tileY;
+    out.facing = c.facing;
+    out.isMoving = c.isMoving;
+    out.isRunning = c.isRunning;
+    out.isJumping = c.isJumping;
+    out.inTallGrass = c.inTallGrass;
+    out.noclip = c.noclip;
+    out.stepCount = c.stepCount;
+    return out;
   }
 
   _tryStartStep(dir) {
     const delta = DIR_DELTAS[dir];
-    const next = this._offsetTile(this.mx, this.my, this.tileX, this.tileY, delta.dx, delta.dy);
+    const next = this._offsetTile(this.mx, this.my, this.tileX, this.tileY, delta.dx, delta.dy, this._offsetScratch);
     const check = this._canWalkInto(next.mx, next.my, next.tileX, next.tileY, dir);
 
     if (!check.allowed) {
-      // Blocked: keep facing updated, subtle bump animation
       this.isMoving = false;
       return;
     }
@@ -343,18 +589,40 @@ export class OverworldPhysics {
     let isLedgeJump = false;
 
     if (check.isLedge) {
-      // Jump 2 tiles in the ledge direction
-      const landing = this._offsetTile(next.mx, next.my, next.tileX, next.tileY, delta.dx, delta.dy);
+      const landing = this._offsetTile(
+        next.mx,
+        next.my,
+        next.tileX,
+        next.tileY,
+        delta.dx,
+        delta.dy,
+        this._ledgeLandingScratch
+      );
+      const landingTile = this.streamer.getTileAt(landing.mx, landing.my, landing.tileX, landing.tileY);
+      const landingChunk = this.streamer.getChunkAtMatrix(landing.mx, landing.my);
+      const landingY = landingTile
+        ? elevationToWorldY(landingTile.elevation, landingChunk, landing.tileX, landing.tileY)
+        : this.y;
+      if (
+        !this.noclip &&
+        this.npcManager &&
+        this.npcManager.isOccupiedByNpc(landing.mx, landing.my, landing.tileX, landing.tileY, landingY)
+      ) {
+        this.isMoving = false;
+        return;
+      }
       finalDest = landing;
       isLedgeJump = true;
     }
 
-    const targetWorld = this.streamer.matrixTileToWorld(
+    const targetWorld = this._matrixTileToWorldZeroAlloc(
       finalDest.mx,
       finalDest.my,
       finalDest.tileX,
-      finalDest.tileY
+      finalDest.tileY,
+      this._worldPosScratch
     );
+    const landingChunk = this.streamer.getChunkAtMatrix(finalDest.mx, finalDest.my);
     const landingTile = this.streamer.getTileAt(
       finalDest.mx,
       finalDest.my,
@@ -366,7 +634,9 @@ export class OverworldPhysics {
     this._startY = this.y;
     this._startZ = this.z;
     this._targetX = targetWorld.x;
-    this._targetY = landingTile ? elevationToWorldY(landingTile.elevation) : this.y;
+    this._targetY = landingTile
+      ? elevationToWorldY(landingTile.elevation, landingChunk, finalDest.tileX, finalDest.tileY)
+      : this.y;
     this._targetZ = targetWorld.z;
     this._targetMx = finalDest.mx;
     this._targetMy = finalDest.my;
@@ -408,12 +678,14 @@ export class OverworldPhysics {
 
     const tile = this.streamer.getTileAt(this.mx, this.my, this.tileX, this.tileY);
     this.inTallGrass = !!(tile && TALL_GRASS_BEHAVIORS.has(tile.behavior));
+    this._syncStateSnapshot(this._currState);
+
     if (this.inTallGrass && this.onGrassRustle) {
-      this.onGrassRustle(tile, this.getState());
+      this.onGrassRustle(tile, this._currState);
     }
 
     if (this.onStep) {
-      this.onStep(this.getState(), tile);
+      this.onStep(this._currState, tile);
     }
 
     this._checkZoneChanged();
@@ -507,7 +779,7 @@ export class OverworldPhysics {
 
       if (matchLocal || matchGlobal) {
         this._warpCooldown = 1.25;
-        this.onWarp(warp, this.getState());
+        this.onWarp(warp, this._syncStateSnapshot(this._currState));
         return;
       }
     }
@@ -531,29 +803,34 @@ export class OverworldPhysics {
       }
       if (nearest && bestDist <= 2) {
         this._warpCooldown = 1.25;
-        this.onWarp(nearest, this.getState());
+        this.onWarp(nearest, this._syncStateSnapshot(this._currState));
       }
     }
   }
 
+  /**
+   * Check whether the player is currently occupying (or stepping into) a given discrete tile & worldY.
+   * Used by NpcManager to prevent NPCs from walking onto the player's tile.
+   */
+  isTileOccupiedByPlayer(mx, my, tileX, tileY, targetWorldY) {
+    if (this.noclip) return false;
+    if (Math.abs(this.y - targetWorldY) >= 12.0) return false;
+    if (this.mx === mx && this.my === my && this.tileX === tileX && this.tileY === tileY) {
+      return true;
+    }
+    if (
+      this._moveActive &&
+      this._targetMx === mx &&
+      this._targetMy === my &&
+      this._targetTileX === tileX &&
+      this._targetTileY === tileY
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   getState() {
-    return {
-      x: this.x,
-      y: this.y,
-      z: this.z,
-      mx: this.mx,
-      my: this.my,
-      tileX: this.tileX,
-      tileY: this.tileY,
-      facing: this.facing,
-      isMoving: this.isMoving,
-      isRunning: this.isRunning,
-      isJumping: this.isJumping,
-      jumpHeight: this.jumpHeight,
-      inTallGrass: this.inTallGrass,
-      walkPhase: this.walkPhase,
-      noclip: this.noclip,
-      stepCount: this._stepCount,
-    };
+    return this._syncStateSnapshot(this._currState);
   }
 }

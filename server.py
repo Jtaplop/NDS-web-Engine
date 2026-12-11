@@ -186,7 +186,13 @@ class RunnerBackend:
         self.narc_cache: dict[str, NARCArchive] = {}
         self.maps = MapsStore(self.rom, narc_cache=self.narc_cache)
         self.buildings = BuildingStore(self.rom, profile=self.profile, narc_cache=self.narc_cache)
-        self.events = EventsStore(self.rom, self.maps, profile=self.profile, narc_cache=self.narc_cache)
+        self.events = EventsStore(
+            self.rom,
+            self.maps,
+            profile=self.profile,
+            narc_cache=self.narc_cache,
+            cache=self.cache,
+        )
         self.pokemon = PokemonStore(self.rom, narc_cache=self.narc_cache)
         self.moves = MovesStore(self.rom, narc_cache=self.narc_cache)
         self.encounters = EncountersStore(
@@ -295,8 +301,10 @@ class RunnerBackend:
 
             if resolved_hid is not None:
                 chunk["events"] = self.events.get_chunk_events(resolved_hid, matrix_x=matrix_x, matrix_y=matrix_y)
+                chunk["zone_dialogues"] = self.events.get_zone_dialogues(resolved_hid, limit=16)
             else:
                 chunk["events"] = {"header_id": None, "events_id": None, "warps": [], "npcs": [], "triggers": []}
+                chunk["zone_dialogues"] = []
 
             return chunk
 
