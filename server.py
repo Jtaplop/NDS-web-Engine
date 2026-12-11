@@ -1,0 +1,537 @@
+"""HD 3D NDS Pokemon Web Runner - Local HTTP Server & Cached ROM REST API."""
+
+from __future__ import annotations
+
+import argparse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+import os
+from pathlib import Path
+import re
+import threading
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
+import webbrowser
+
+from core.buildings import BuildingStore
+from core.events import EventsStore
+from core.maps import MapsStore
+from core.narc import NARCArchive
+from core.nds_rom import NDSRom
+from core.pokemon import PokemonStore
+from core.profiles import RomProfile, detect_rom_profile, read_rom_header_info
+from core.sprites import SpritesStore
+
+ROOT_DIR = Path(__file__).resolve().parent
+WEB_DIR = ROOT_DIR / "web"
+CONFIG_PATH = ROOT_DIR / "config.json"
+
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("application/javascript", ".mjs")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("image/svg+xml", ".svg")
+
+_SAMPLE_PARTY_SPEC: tuple[tuple[int, int, float], ...] = (
+    (495, 12, 1.00),  # Snivy
+    (498, 12, 0.92),  # Tepig
+    (501, 12, 1.00),  # Oshawott
+    (506, 10, 0.85),  # Lillipup
+    (519, 11, 1.00),  # Pidove
+    (522, 13, 0.78),  # Blitzle
+)
+
+_RE_MATRIX = re.compile(r"^/api/matrix/(\d+)$")
+_RE_CHUNK = re.compile(r"^/api/chunk/(\d+)$")
+_RE_CHUNK_MESH = re.compile(r"^/api/chunk/(\d+)/mesh3d$")
+_RE_BUILDING_MESH = re.compile(r"^/api/building/(\d+)/mesh3d$")
+_RE_BUILDING_TEX = re.compile(r"^/api/building/(\d+)/tex/(\d+)\.png$")
+_RE_TEXTURE = re.compile(r"^/api/(?:maps/)?textures/(\d+)/(\d+)\.png$")
+_RE_EVENTS = re.compile(r"^/api/events/(\d+)$")
+_RE_SPRITE_PNG = re.compile(r"^/api/sprites/(\d+)/image\.png$")
+
+
+def _load_config() -> dict[str, Any]:
+    if CONFIG_PATH.is_file():
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {
+        "rom_path": r"J:\Emuladores\Own Pokemon\Game\5596 - Pokemon - Edicion Blanca (Spain) (NDSi Enhanced) [b].nds",
+        "host": "127.0.0.1",
+        "port": 8780,
+    }
+
+
+def _parse_int_param(qs: dict[str, list[str]], key: str, default: int | None = None) -> int | None:
+    vals = qs.get(key)
+    if not vals or vals[0] == "":
+        return default
+    try:
+        return int(vals[0])
+    except ValueError:
+        return default
+
+
+def _parse_bool_param(qs: dict[str, list[str]], key: str, default: bool = False) -> bool:
+    vals = qs.get(key)
+    if not vals or vals[0] == "":
+        return default
+    return vals[0].strip().lower() in ("1", "true", "yes", "on")
+
+
+class RunnerBackend:
+    """Thread-safe, read-only NDS ROM backend with in-memory JSON and PNG caches."""
+
+    def __init__(self, rom_path: str) -> None:
+        self.rom_path = os.path.abspath(rom_path)
+        self.lock = threading.RLock()
+        self.rom = NDSRom(self.rom_path)
+        self.header_info = read_rom_header_info(self.rom)
+        self.profile: RomProfile = detect_rom_profile(self.rom)
+
+        self.narc_cache: dict[str, NARCArchive] = {}
+        self.maps = MapsStore(self.rom, narc_cache=self.narc_cache)
+        self.buildings = BuildingStore(self.rom, profile=self.profile, narc_cache=self.narc_cache)
+        self.events = EventsStore(self.rom, self.maps, profile=self.profile, narc_cache=self.narc_cache)
+        self.pokemon = PokemonStore(self.rom, narc_cache=self.narc_cache)
+        self.sprites = SpritesStore(self.rom, narc_cache=self.narc_cache)
+
+        # Serialized response caches (bytes) for near-instant serving
+        self._world_json: bytes | None = None
+        self._sample_pokemon_json: bytes | None = None
+        self._matrix_cache: dict[int, bytes] = {}
+        self._chunk_mesh_cache: dict[tuple[int, int | None], bytes] = {}
+        self._building_mesh_cache: dict[tuple[int, bool, int | None], bytes] = {}
+        self._png_cache: dict[tuple[Any, ...], bytes] = {}
+
+    def get_status(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "rom_title": self.header_info["title"],
+            "game_code": self.header_info["game_code"],
+            "maker_code": self.header_info["maker_code"],
+            "rom_filename": os.path.basename(self.rom_path),
+            "profile": self.profile.to_dict(),
+            "start": {
+                "chunk_id": self.profile.start_chunk_id,
+                "header_id": self.profile.start_header_id,
+                "matrix_id": self.profile.start_matrix_id,
+                "matrix_x": self.profile.start_matrix_x,
+                "matrix_y": self.profile.start_matrix_y,
+                "tile_x": self.profile.start_tile_x,
+                "tile_y": self.profile.start_tile_y,
+                "location_name": self.profile.start_location_label,
+            },
+        }
+
+    def get_world_bytes(self) -> bytes:
+        with self.lock:
+            if self._world_json is None:
+                data = self.maps.get_world_map()
+                self._world_json = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            return self._world_json
+
+    def get_matrix_bytes(self, matrix_id: int) -> bytes:
+        with self.lock:
+            cached = self._matrix_cache.get(matrix_id)
+            if cached is None:
+                data = self.maps.get_matrix(matrix_id)
+                cached = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                self._matrix_cache[matrix_id] = cached
+            return cached
+
+    def get_chunk(
+        self,
+        chunk_id: int,
+        header_id: int | None = None,
+        matrix_x: int | None = None,
+        matrix_y: int | None = None,
+    ) -> dict[str, Any]:
+        with self.lock:
+            chunk = self.maps.get_map_chunk(chunk_id)
+            headers = chunk.get("headers") or []
+            primary_hdr = None
+            if header_id is not None:
+                for h in headers:
+                    if h["header_id"] == header_id:
+                        primary_hdr = h
+                        break
+            if primary_hdr is None and headers:
+                primary_hdr = headers[0]
+
+            resolved_hid = header_id if header_id is not None else (
+                primary_hdr["header_id"] if primary_hdr is not None else None
+            )
+            area_id = primary_hdr["texture_id"] if primary_hdr is not None else chunk.get("default_texture_id", 0)
+            area_info = self.buildings.get_area_info(area_id)
+
+            # Enrich buildings with area pack_id and is_interior so renderer fetches exact model + textures
+            enriched_buildings: list[dict[str, Any]] = []
+            for b in chunk.get("buildings", []):
+                eb = dict(b)
+                eb["pack_id"] = area_info["pack_id"]
+                eb["is_interior"] = area_info["is_interior"]
+                enriched_buildings.append(eb)
+            chunk["buildings"] = enriched_buildings
+            chunk["area_info"] = area_info
+
+            if resolved_hid is not None:
+                chunk["events"] = self.events.get_chunk_events(resolved_hid, matrix_x=matrix_x, matrix_y=matrix_y)
+            else:
+                chunk["events"] = {"header_id": None, "events_id": None, "warps": [], "npcs": [], "triggers": []}
+
+            return chunk
+
+    def get_chunk_mesh3d_bytes(self, chunk_id: int, texture_id: int | None = None) -> bytes:
+        key = (chunk_id, texture_id)
+        with self.lock:
+            cached = self._chunk_mesh_cache.get(key)
+            if cached is None:
+                data = self.maps.get_chunk_mesh3d(chunk_id, texture_id=texture_id)
+                cached = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                self._chunk_mesh_cache[key] = cached
+            return cached
+
+    def get_building_mesh3d_bytes(
+        self,
+        model_id: int,
+        is_interior: bool = False,
+        pack_id: int | None = None,
+    ) -> bytes:
+        key = (model_id, bool(is_interior), pack_id)
+        with self.lock:
+            cached = self._building_mesh_cache.get(key)
+            if cached is None:
+                data = self.buildings.get_building_mesh3d(model_id, is_interior=is_interior, pack_id=pack_id)
+                cached = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                self._building_mesh_cache[key] = cached
+            return cached
+
+    def get_texture_png(
+        self,
+        tex_id: int,
+        tex_index: int,
+        pal_index: int | None = None,
+        scale: int = 1,
+    ) -> bytes:
+        scale = max(1, min(4, scale))
+        key = ("map_tex", tex_id, tex_index, pal_index, scale)
+        with self.lock:
+            cached = self._png_cache.get(key)
+            if cached is None:
+                cached = self.maps.render_texture_png(tex_id, tex_index, pal_index=pal_index, scale=scale)
+                self._png_cache[key] = cached
+            return cached
+
+    def get_building_texture_png(
+        self,
+        model_id: int,
+        tex_index: int,
+        pal_index: int | None = None,
+        is_interior: bool = False,
+        pack_id: int | None = None,
+        scale: int = 1,
+    ) -> bytes:
+        scale = max(1, min(4, scale))
+        key = ("bld_tex", model_id, tex_index, pal_index, bool(is_interior), pack_id, scale)
+        with self.lock:
+            cached = self._png_cache.get(key)
+            if cached is None:
+                cached = self.buildings.render_building_texture_png(
+                    model_id,
+                    tex_index,
+                    pal_index=pal_index,
+                    is_interior=is_interior,
+                    pack_id=pack_id,
+                    scale=scale,
+                )
+                self._png_cache[key] = cached
+            return cached
+
+    def get_events(self, header_id: int) -> dict[str, Any]:
+        with self.lock:
+            return self.events.get_zone_events(header_id)
+
+    def get_sample_pokemon_bytes(self) -> bytes:
+        with self.lock:
+            if self._sample_pokemon_json is None:
+                meta = self.pokemon.get_metadata()
+                type_names = {t["id"]: t["name"] for t in meta.get("types", [])}
+                party: list[dict[str, Any]] = []
+                for slot_idx, (species_id, level, hp_ratio) in enumerate(_SAMPLE_PARTY_SPEC):
+                    p = self.pokemon.get_pokemon(species_id)
+                    stats = p.get("base_stats") or {}
+                    base_hp = int(stats.get("hp", 50))
+                    max_hp = int(((2 * base_hp + 15) * level) // 100) + level + 10
+                    cur_hp = max(1, int(round(max_hp * hp_ratio)))
+                    t1_id = p.get("type1", 0)
+                    t2_id = p.get("type2", t1_id)
+                    types = [type_names.get(t1_id, f"Tipo {t1_id}")]
+                    if t2_id != t1_id:
+                        types.append(type_names.get(t2_id, f"Tipo {t2_id}"))
+                    party.append(
+                        {
+                            "slot": slot_idx,
+                            "species_id": species_id,
+                            "name": p.get("name", f"#{species_id}"),
+                            "level": level,
+                            "hp": cur_hp,
+                            "max_hp": max_hp,
+                            "types": types,
+                            "sprite_url": f"/api/sprites/{species_id}/image.png?scale=2",
+                        }
+                    )
+                payload = {"party": party}
+                self._sample_pokemon_json = json.dumps(
+                    payload, ensure_ascii=False, separators=(",", ":")
+                ).encode("utf-8")
+            return self._sample_pokemon_json
+
+    def get_sprite_png(
+        self,
+        species_id: int,
+        view: str = "front",
+        shiny: bool = False,
+        scale: int = 2,
+    ) -> bytes:
+        scale = max(1, min(4, scale))
+        key = ("poke_sprite", species_id, view, bool(shiny), scale)
+        with self.lock:
+            cached = self._png_cache.get(key)
+            if cached is None:
+                cached = self.sprites.render_sprite_png(species_id, view=view, shiny=shiny, scale=scale)
+                self._png_cache[key] = cached
+            return cached
+
+
+def _make_handler(backend: RunnerBackend):
+    class RunnerRequestHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            # Keep server stdout concise
+            return
+
+        def _send_bytes(
+            self,
+            body: bytes,
+            content_type: str,
+            status: int = HTTPStatus.OK,
+            cache_control: str = "no-cache",
+        ) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache_control)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+
+        def _send_json(
+            self,
+            payload: Any,
+            status: int = HTTPStatus.OK,
+            cache_control: str = "no-cache",
+        ) -> None:
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            self._send_bytes(body, "application/json; charset=utf-8", status=status, cache_control=cache_control)
+
+        def _send_error_json(self, status: int, message: str) -> None:
+            self._send_json({"ok": False, "error": message}, status=status)
+
+        def _serve_static(self, req_path: str) -> None:
+            rel = unquote(req_path).lstrip("/")
+            if not rel:
+                rel = "index.html"
+            target = (WEB_DIR / rel).resolve()
+            try:
+                target.relative_to(WEB_DIR.resolve())
+            except ValueError:
+                self._send_error_json(HTTPStatus.FORBIDDEN, "Forbidden path")
+                return
+
+            if target.is_dir():
+                target = target / "index.html"
+            if not target.is_file():
+                self._send_error_json(HTTPStatus.NOT_FOUND, f"Static file not found: {rel}")
+                return
+
+            mime, _ = mimetypes.guess_type(str(target))
+            if mime is None:
+                mime = "application/octet-stream"
+            if mime.startswith("text/") or mime in ("application/javascript", "application/json"):
+                mime = f"{mime}; charset=utf-8"
+
+            data = target.read_bytes()
+            self._send_bytes(data, mime, status=HTTPStatus.OK, cache_control="no-cache")
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            try:
+                if path == "/api/status":
+                    self._send_json(backend.get_status())
+                    return
+
+                if path == "/api/world":
+                    self._send_bytes(
+                        backend.get_world_bytes(),
+                        "application/json; charset=utf-8",
+                        cache_control="private, max-age=300",
+                    )
+                    return
+
+                if path == "/api/pokemon/sample":
+                    self._send_bytes(
+                        backend.get_sample_pokemon_bytes(),
+                        "application/json; charset=utf-8",
+                        cache_control="private, max-age=300",
+                    )
+                    return
+
+                m = _RE_MATRIX.match(path)
+                if m:
+                    matrix_id = int(m.group(1))
+                    self._send_bytes(
+                        backend.get_matrix_bytes(matrix_id),
+                        "application/json; charset=utf-8",
+                        cache_control="private, max-age=300",
+                    )
+                    return
+
+                m = _RE_CHUNK.match(path)
+                if m:
+                    chunk_id = int(m.group(1))
+                    hid = _parse_int_param(qs, "header_id")
+                    mx = _parse_int_param(qs, "mx")
+                    my = _parse_int_param(qs, "my")
+                    data = backend.get_chunk(chunk_id, header_id=hid, matrix_x=mx, matrix_y=my)
+                    self._send_json(data, cache_control="private, max-age=120")
+                    return
+
+                m = _RE_CHUNK_MESH.match(path)
+                if m:
+                    chunk_id = int(m.group(1))
+                    tex_id = _parse_int_param(qs, "texture_id")
+                    body = backend.get_chunk_mesh3d_bytes(chunk_id, texture_id=tex_id)
+                    self._send_bytes(
+                        body,
+                        "application/json; charset=utf-8",
+                        cache_control="private, max-age=300",
+                    )
+                    return
+
+                m = _RE_BUILDING_MESH.match(path)
+                if m:
+                    model_id = int(m.group(1))
+                    pack_id = _parse_int_param(qs, "pack")
+                    is_int = _parse_bool_param(qs, "interior", default=False)
+                    body = backend.get_building_mesh3d_bytes(model_id, is_interior=is_int, pack_id=pack_id)
+                    self._send_bytes(
+                        body,
+                        "application/json; charset=utf-8",
+                        cache_control="private, max-age=300",
+                    )
+                    return
+
+                m = _RE_BUILDING_TEX.match(path)
+                if m:
+                    model_id = int(m.group(1))
+                    tex_index = int(m.group(2))
+                    pack_id = _parse_int_param(qs, "pack")
+                    is_int = _parse_bool_param(qs, "interior", default=False)
+                    pal_idx = _parse_int_param(qs, "pal_index")
+                    scale = _parse_int_param(qs, "scale", default=1) or 1
+                    png = backend.get_building_texture_png(
+                        model_id,
+                        tex_index,
+                        pal_index=pal_idx,
+                        is_interior=is_int,
+                        pack_id=pack_id,
+                        scale=scale,
+                    )
+                    self._send_bytes(png, "image/png", cache_control="private, max-age=300")
+                    return
+
+                m = _RE_TEXTURE.match(path)
+                if m:
+                    tex_id = int(m.group(1))
+                    tex_index = int(m.group(2))
+                    pal_idx = _parse_int_param(qs, "pal_index")
+                    scale = _parse_int_param(qs, "scale", default=1) or 1
+                    png = backend.get_texture_png(tex_id, tex_index, pal_index=pal_idx, scale=scale)
+                    self._send_bytes(png, "image/png", cache_control="private, max-age=300")
+                    return
+
+                m = _RE_EVENTS.match(path)
+                if m:
+                    header_id = int(m.group(1))
+                    self._send_json(backend.get_events(header_id), cache_control="private, max-age=300")
+                    return
+
+                m = _RE_SPRITE_PNG.match(path)
+                if m:
+                    species_id = int(m.group(1))
+                    view = (qs.get("view") or ["front"])[0]
+                    shiny = _parse_bool_param(qs, "shiny", default=False)
+                    scale = _parse_int_param(qs, "scale", default=2) or 2
+                    png = backend.get_sprite_png(species_id, view=view, shiny=shiny, scale=scale)
+                    self._send_bytes(png, "image/png", cache_control="private, max-age=300")
+                    return
+
+                if path.startswith("/api/"):
+                    self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown API endpoint: {path}")
+                    return
+
+                self._serve_static(path)
+
+            except (KeyError, IndexError, FileNotFoundError) as exc:
+                self._send_error_json(HTTPStatus.NOT_FOUND, str(exc))
+            except ValueError as exc:
+                self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
+            except Exception as exc:
+                self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, f"{type(exc).__name__}: {exc}")
+
+    return RunnerRequestHandler
+
+
+def main() -> None:
+    cfg = _load_config()
+    parser = argparse.ArgumentParser(description="HD 3D NDS Pokemon Web Runner Server")
+    parser.add_argument("--rom", default=cfg.get("rom_path"), help="Path to NDS ROM file")
+    parser.add_argument("--host", default=cfg.get("host", "127.0.0.1"), help="Bind host")
+    parser.add_argument("--port", type=int, default=int(cfg.get("port", 8780)), help="Bind port")
+    parser.add_argument("--open", dest="open_browser", action="store_true", help="Open browser on start")
+    parser.add_argument("--no-browser", dest="open_browser", action="store_false", help="Do not open browser")
+    parser.set_defaults(open_browser=False)
+    args = parser.parse_args()
+
+    backend = RunnerBackend(args.rom)
+    status = backend.get_status()
+    url = f"http://{args.host}:{args.port}"
+    print(
+        f"[Runner] Loaded {status['rom_title']} ({status['game_code']}) "
+        f"| Profile: {status['profile']['display_name']}"
+    )
+    print(f"[Runner] Serving HD 3D Engine at {url}")
+
+    server = ThreadingHTTPServer((args.host, args.port), _make_handler(backend))
+    if args.open_browser:
+        threading.Timer(0.4, lambda: webbrowser.open(url)).start()
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[Runner] Shutting down.")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
