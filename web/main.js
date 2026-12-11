@@ -264,12 +264,7 @@ class RunnerApp {
           this.stepsSinceBattle = 0;
           this.physics?.clearInputs();
           if (res?.outcome === 'win' && res.isTrainer) {
-            if (res.trainerName === 'Bel') {
-              this.story.getState().flags.beatBel = true;
-            } else if (res.trainerName === 'N') {
-              this.story.getState().flags.beatN = true;
-              this.story.getState().chapter = Math.max(this.story.getState().chapter, 4);
-            }
+            this.story.markTrainerDefeated(res.trainerName);
           }
           this.saveGame(false);
           this._renderPartyHud();
@@ -316,7 +311,11 @@ class RunnerApp {
       this._renderPartyHud();
       this._updateStoryHudCounters();
 
-      this._setBootStatus('Cargando Pueblo Arcilla (Chunk #0)...');
+      this._setBootStatus(
+        this.story.loadedFromSave
+          ? 'Cargando partida guardada...'
+          : 'Cargando Pueblo Arcilla (Habitación 2F)...'
+      );
       await this._spawnInitialPlayer();
       this.npcManager?.syncChunks(this.streamer.getActiveChunks());
 
@@ -353,6 +352,27 @@ class RunnerApp {
       } catch (_) {
         // Fallback to default spawn
       }
+    }
+
+    const arcilla = this.status?.story_locations?.pueblo_arcilla || {};
+    this.lastOverworldPos = {
+      mx: arcilla.mx ?? 24,
+      my: arcilla.my ?? 23,
+      tileX: arcilla.tile_x ?? 15,
+      tileY: arcilla.tile_y ?? 15,
+      chunkId: arcilla.chunk_id ?? 0,
+    };
+
+    const house2f = this.status?.story_locations?.house_2f;
+    if (house2f && typeof house2f.matrix_id === 'number') {
+      const mx = house2f.mx ?? 0;
+      const my = house2f.my ?? 0;
+      const tx = house2f.tile_x ?? 5;
+      const ty = house2f.tile_y ?? 5;
+      await this.streamer.loadMatrix(house2f.matrix_id, mx, my);
+      this.physics.teleportTo(mx, my, tx, ty, 'south');
+      this._refreshZoneHud();
+      return;
     }
 
     const start = this.status?.start || this.status?.spawn || {};
@@ -659,12 +679,24 @@ class RunnerApp {
     if (!res) return null;
 
     const zoneInfo = this.streamer?.getCurrentZoneInfo(playerState.x, playerState.z);
+    const npcChunk = this.streamer?.getChunkAtMatrix(res.npc.mx, res.npc.my);
+    const rawNpcs = npcChunk?.events?.npcs || zoneInfo?.npcs || [];
+    const rawNpc =
+      rawNpcs.find((n) => n && n.id === res.npc.id && (n.local_x === res.npc.tx || n.sprite_id === res.npc.spriteId)) ||
+      rawNpcs.find((n) => n && n.id === res.npc.id) ||
+      null;
+    const enrichedNpc = {
+      ...res.npc,
+      scriptId: rawNpc?.script_id ?? null,
+      dialogues: Array.isArray(rawNpc?.dialogues) ? rawNpc.dialogues : [],
+    };
+
     const seq = this.story.resolveInteraction({
-      npc: res.npc,
+      npc: enrichedNpc,
       text: res.text,
       zoneInfo,
     });
-    this._activeDialogue = { ...res, sequence: seq };
+    this._activeDialogue = { ...res, npc: enrichedNpc, sequence: seq };
     this.openDialogueSequence(seq);
     return res;
   }
@@ -786,8 +818,7 @@ class RunnerApp {
     }
 
     if (value === 'heal_yes') {
-      this.story.healParty();
-      this.story.getState().flags.healedAtCenter = true;
+      this.story.markHealedAtCenter();
       this.saveGame(false);
       this.openDialogueSequence({
         pages: [
@@ -845,13 +876,17 @@ class RunnerApp {
     return ok;
   }
 
-  resetSave() {
+  async resetSave() {
     this.story.reset();
     this.battleUI?.setParty(this.story.getParty());
     this._renderPartyHud();
     this._updateStoryHudCounters();
     this.ui?.refreshStoryUI();
-    this.showToast('Partida reiniciada.', 2000);
+    this.ui?.close();
+    this.closeDialogue();
+    await this._spawnInitialPlayer();
+    this.npcManager?.syncChunks(this.streamer.getActiveChunks());
+    this.showToast('Partida reiniciada en Pueblo Arcilla (2F).', 2200);
   }
 
   applyHDSettings(partial) {
@@ -1130,10 +1165,15 @@ class RunnerApp {
     const zoneInfo = this.streamer?.getCurrentZoneInfo(st.x, st.z);
     const zName = (zoneInfo?.locationName || '').toLowerCase();
     const isCave = zName.includes('cueva') || zName.includes('monte') || zName.includes('calle victoria');
-    if (!st.inTallGrass && !isCave) return;
+    const tile = this.streamer?.getTileAt(st.mx, st.my, st.tileX, st.tileY);
+    const beh = tile?.behavior || 0;
+    const isWaterTile = (beh >= 0x10 && beh <= 0x18) || (beh >= 0x94 && beh <= 0x97);
+    const isSurf = st.isSurfing === true || isWaterTile;
+    if (!st.inTallGrass && !isCave && !isSurf) return;
 
     if (this.stepsSinceBattle >= 3 && Math.random() < 0.14) {
-      this.triggerWildEncounter(isCave ? 'cave' : 'grass');
+      const terrain = isSurf ? 'surf' : (isCave ? 'cave' : 'grass');
+      this.triggerWildEncounter(terrain);
     }
   }
 

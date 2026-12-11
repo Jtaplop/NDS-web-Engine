@@ -18,15 +18,14 @@ import * as THREE from '../../vendor/three-diorama.js';
 import { HALF_CHUNK, TILE_SIZE, GRID_SIZE } from '../streamer.js';
 import { elevationToWorldY } from '../physics.js';
 
-const SPRITE_WORLD_WIDTH = 22.0;
-const SPRITE_WORLD_HEIGHT = 22.0;
-const SPRITE_TILT_X = -0.32; // Slight upright billboard tilt matching PokeMMO / Gen 5 camera pitch
+const SPRITE_WORLD_WIDTH = 20.0;
+const SPRITE_WORLD_HEIGHT = 20.0;
+const SPRITE_TILT_X = -0.35; // Upright Gen 5 DS billboard tilt matching ~49 deg camera pitch
 const UV_EPS = 0.0005;
 
 function resolveSpriteTiltX(cameraPitch) {
-  if (typeof cameraPitch === 'number' && Number.isFinite(cameraPitch)) {
-    const tilt = -(cameraPitch * (0.32 / 0.92));
-    return Math.max(-0.68, Math.min(-0.1, tilt));
+  if (typeof cameraPitch === 'number' && Number.isFinite(cameraPitch) && cameraPitch > 1.15) {
+    return -0.52;
   }
   return SPRITE_TILT_X;
 }
@@ -143,7 +142,7 @@ function createFallbackSheetTexture(isPlayer = false) {
 }
 
 /**
- * Create a clean soft elliptical ground contact shadow texture.
+ * Create a clean soft circular ground contact shadow texture.
  */
 function createContactShadowTexture() {
   const size = 32;
@@ -153,9 +152,9 @@ function createContactShadowTexture() {
   const ctx = canvas.getContext('2d');
   const cx = size * 0.5;
   const cy = size * 0.5;
-  const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, size * 0.46);
-  grad.addColorStop(0.0, 'rgba(8, 12, 22, 0.52)');
-  grad.addColorStop(0.65, 'rgba(8, 12, 22, 0.34)');
+  const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, size * 0.45);
+  grad.addColorStop(0.0, 'rgba(8, 12, 22, 0.50)');
+  grad.addColorStop(0.62, 'rgba(8, 12, 22, 0.30)');
   grad.addColorStop(1.0, 'rgba(8, 12, 22, 0.0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
@@ -164,6 +163,44 @@ function createContactShadowTexture() {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Create a crisp pixel-styled blue water-ring / surfboard shadow texture for surfing.
+ */
+function createSurfRingTexture() {
+  const size = 32;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      const dx = (px - 15.5) / 13.0;
+      const dy = (py - 15.5) / 11.0;
+      const r2 = dx * dx + dy * dy;
+      if (r2 > 1.0) continue;
+
+      if (r2 >= 0.74) {
+        ctx.fillStyle = ((px + py) & 1) === 0 ? 'rgba(186, 242, 255, 0.92)' : 'rgba(110, 212, 255, 0.85)';
+      } else if (r2 >= 0.30) {
+        ctx.fillStyle = 'rgba(37, 137, 245, 0.85)';
+      } else {
+        ctx.fillStyle = 'rgba(18, 58, 138, 0.88)';
+      }
+      ctx.fillRect(px, py, 1, 1);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
   tex.needsUpdate = true;
   return tex;
@@ -224,20 +261,35 @@ export class OverworldSpriteSystem {
     }
 
     this.playerSpriteId = 0;
+    this._elapsed = 0.0;
+    this._tintColor = new THREE.Color(0xffffff);
 
     // Fallback textures
     this._playerFallbackTex = createFallbackSheetTexture(true);
     this._npcFallbackTex = createFallbackSheetTexture(false);
 
-    // Shared ground contact shadow resources
+    // Shared circular ground contact shadow resources
     this._shadowTex = createContactShadowTexture();
-    this._shadowGeo = new THREE.PlaneGeometry(13.5, 8.8);
+    this._shadowGeo = new THREE.PlaneGeometry(12.0, 12.0);
     this._shadowGeo.rotateX(-Math.PI * 0.5);
     this._shadowMat = new THREE.MeshBasicMaterial({
       map: this._shadowTex,
       transparent: true,
       depthWrite: false,
       opacity: 0.78,
+      fog: false,
+    });
+
+    // Shared pixel-styled surf water-ring resources
+    this._surfTex = createSurfRingTexture();
+    this._surfGeo = new THREE.PlaneGeometry(18.0, 18.0);
+    this._surfGeo.rotateX(-Math.PI * 0.5);
+    this._surfMat = new THREE.MeshBasicMaterial({
+      map: this._surfTex,
+      transparent: true,
+      alphaTest: 0.1,
+      depthWrite: false,
+      fog: false,
     });
 
     // Cached sprite sheets by key ("p:<id>" or "n:<id>")
@@ -252,6 +304,21 @@ export class OverworldSpriteSystem {
 
   setVisible(visible) {
     this.group.visible = Boolean(visible);
+  }
+
+  setTintColor(colorOrHex) {
+    if (colorOrHex && colorOrHex.isColor) {
+      this._tintColor.copy(colorOrHex);
+    } else if (typeof colorOrHex === 'number') {
+      this._tintColor.setHex(colorOrHex);
+    } else {
+      this._tintColor.setHex(0xffffff);
+    }
+    for (const rec of this._sheetCache.values()) {
+      if (rec.material) {
+        rec.material.color.copy(this._tintColor);
+      }
+    }
   }
 
   setPlayerSpriteId(spriteId) {
@@ -272,11 +339,13 @@ export class OverworldSpriteSystem {
     if (rec) return rec;
 
     const fallbackTex = isPlayer ? this._playerFallbackTex : this._npcFallbackTex;
-    const material = new THREE.MeshLambertMaterial({
+    const material = new THREE.MeshBasicMaterial({
       map: fallbackTex,
+      color: this._tintColor.clone(),
       transparent: true,
       alphaTest: 0.1,
       side: THREE.DoubleSide,
+      fog: false,
     });
 
     rec = {
@@ -333,9 +402,15 @@ export class OverworldSpriteSystem {
     root.add(mesh);
 
     const shadow = new THREE.Mesh(this._shadowGeo, this._shadowMat);
-    shadow.position.y = 0.25;
+    shadow.position.y = 0.2;
     shadow.renderOrder = 1;
     root.add(shadow);
+
+    const surfRing = new THREE.Mesh(this._surfGeo, this._surfMat);
+    surfRing.position.y = 0.22;
+    surfRing.renderOrder = 2;
+    surfRing.visible = false;
+    root.add(surfRing);
 
     this.group.add(root);
 
@@ -343,6 +418,7 @@ export class OverworldSpriteSystem {
       root,
       mesh,
       shadow,
+      surfRing,
       geometry: geo,
       spriteId,
       isPlayer,
@@ -358,24 +434,56 @@ export class OverworldSpriteSystem {
     entity.geometry?.dispose();
   }
 
-  _updateEntityVisual(entity, dt, x, y, z, jumpHeight, facing, isMoving, isRunning, walkPhase, camYaw, tiltX = SPRITE_TILT_X) {
+  _updateEntityVisual(
+    entity,
+    dt,
+    x,
+    y,
+    z,
+    jumpHeight,
+    facing,
+    isMoving,
+    isRunning,
+    walkPhase,
+    camYaw,
+    tiltX = SPRITE_TILT_X,
+    stepProgress = undefined,
+    stepParity = undefined,
+    isSurfing = false
+  ) {
     const groundY = y || 0;
     const jh = jumpHeight || 0;
 
     entity.root.position.set(x || 0, groundY, z || 0);
-    entity.mesh.position.y = jh;
     entity.mesh.rotation.y = camYaw || 0;
     entity.mesh.rotation.x = tiltX;
 
-    // Shrink contact shadow subtly during ledge jump
-    const shadowScale = Math.max(0.55, 1.0 - jh * 0.025);
-    entity.shadow.scale.set(shadowScale, 1.0, shadowScale);
+    if (isSurfing) {
+      const bob = Math.sin(this._elapsed * 5.0) * 1.2;
+      entity.mesh.position.y = jh + bob;
+      entity.shadow.visible = false;
+      entity.surfRing.visible = true;
+      const ringScale = 1.0 + Math.sin(this._elapsed * 5.0) * 0.06;
+      entity.surfRing.scale.set(ringScale, 1.0, ringScale);
+    } else {
+      entity.mesh.position.y = jh;
+      entity.shadow.visible = true;
+      entity.surfRing.visible = false;
+      const shadowScale = Math.max(0.55, 1.0 - jh * 0.025);
+      entity.shadow.scale.set(shadowScale, 1.0, shadowScale);
+    }
 
     const row = resolveRelativeRow(facing, camYaw);
     let col = 0;
 
     if (isMoving) {
-      if (typeof walkPhase === 'number' && Number.isFinite(walkPhase) && walkPhase > 0) {
+      if (typeof stepProgress === 'number' && Number.isFinite(stepProgress)) {
+        if (stepProgress > 0.12 && stepProgress < 0.88) {
+          col = (stepParity === 0 || stepParity === undefined) ? 1 : 2;
+        } else {
+          col = 0;
+        }
+      } else if (typeof walkPhase === 'number' && Number.isFinite(walkPhase) && walkPhase > 0) {
         const rate = isRunning ? 2.4 : 1.75;
         const stepIdx = Math.floor(walkPhase * rate) & 3;
         col = WALK_COLUMNS[stepIdx];
@@ -406,9 +514,10 @@ export class OverworldSpriteSystem {
    * @param {number} cameraPitch
    * @returns {number} total sprites rendered
    */
-  update(dt, playerState, npcStates, activeChunks, camYaw = 0, cameraPitch = 0.92) {
+  update(dt, playerState, npcStates, activeChunks, camYaw = 0, cameraPitch = 0.86) {
     if (!this.group.visible) return 0;
 
+    this._elapsed += dt;
     const tiltX = resolveSpriteTiltX(cameraPitch);
     let count = 0;
 
@@ -430,7 +539,10 @@ export class OverworldSpriteSystem {
         Boolean(playerState.isRunning),
         playerState.walkPhase || 0,
         camYaw,
-        tiltX
+        tiltX,
+        playerState.stepProgress,
+        playerState.stepParity,
+        Boolean(playerState.isSurfing)
       );
       count++;
     } else if (this._playerEntity) {
@@ -468,7 +580,10 @@ export class OverworldSpriteSystem {
           false,
           npc.walkPhase || 0,
           camYaw,
-          tiltX
+          tiltX,
+          npc.stepProgress,
+          npc.stepParity,
+          Boolean(npc.isSurfing)
         );
         count++;
       }
@@ -564,6 +679,9 @@ export class OverworldSpriteSystem {
     this._shadowGeo?.dispose();
     this._shadowMat?.dispose();
     this._shadowTex?.dispose();
+    this._surfGeo?.dispose();
+    this._surfMat?.dispose();
+    this._surfTex?.dispose();
 
     if (this.parentGroup) {
       this.parentGroup.remove(this.group);

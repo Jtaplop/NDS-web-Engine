@@ -21,6 +21,15 @@ export const SEASON_TINTS = {
   winter: [0.93, 0.98, 1.06],
 };
 
+export const NATIVE_TOD_TINTS = {
+  morning: 0xffe2c4,
+  day: 0xffffff,
+  sunset: 0xffb884,
+  night: 0x7a90c8,
+};
+
+const AUTO_TOD_STAGES = ['night', 'morning', 'day', 'sunset', 'night'];
+
 function createNeutralPlaceholderCanvas() {
   const canvas = document.createElement('canvas');
   canvas.width = 2;
@@ -62,6 +71,9 @@ export class MaterialFactory {
 
     this._elapsed = 0.0;
     this._currentEmissiveIntensity = 0.0;
+    this._currentTodColor = new THREE.Color(NATIVE_TOD_TINTS.day);
+    this._tmpColorA = new THREE.Color();
+    this._tmpColorB = new THREE.Color();
 
     // Ref-counted texture cache: key -> record
     this._textureCache = new Map();
@@ -126,6 +138,8 @@ export class MaterialFactory {
   _refreshSeasonMaterials() {
     const sTint = SEASON_TINTS[this.settings.season] || SEASON_TINTS.spring;
     this.sharedUniforms.uSeasonTint.value.set(sTint[0], sTint[1], sTint[2]);
+    const isNative = this.settings.visualStyle === 'native' || this.settings.visualStyle === 'classic';
+    if (isNative) return;
     for (const entry of this._activeEntries) {
       if (!entry.isInterior && entry.material) {
         entry.material.color.setRGB(sTint[0], sTint[1], sTint[2], THREE.SRGBColorSpace);
@@ -194,7 +208,7 @@ export class MaterialFactory {
         }
       }
       entry.material.needsUpdate = true;
-    } else if (record.role === 'emissive') {
+    } else if (record.role === 'emissive' && entry.material.emissive !== undefined) {
       entry.material.emissiveMap = record.texture;
       entry.material.emissive.setHex(0xffe7b8);
       entry.material.emissiveIntensity = this._currentEmissiveIntensity;
@@ -305,11 +319,13 @@ export class MaterialFactory {
   // -------------------------------------------------------------------------
 
   /**
-   * Build a clean native pixel-art MeshLambertMaterial & entry descriptor for a mesh3d batch.
+   * Build a crisp native pixel-art MeshBasicMaterial (or MeshLambertMaterial in diorama mode)
+   * & entry descriptor for a mesh3d batch.
    */
   createBatchEntry(batch, texMeta, options = {}) {
     const isInterior = Boolean(options.isInterior);
     const season = options.season || this.settings.season;
+    const isNative = this.settings.visualStyle === 'native' || this.settings.visualStyle === 'classic';
 
     const matName = `${batch.material_name || ''} ${batch.tex_name || ''}`;
     const fullMatName = `${matName} ${texMeta?.name || ''}`;
@@ -321,17 +337,34 @@ export class MaterialFactory {
     const isTranslucent = alphaNorm > 0.02 && alphaNorm < 0.96;
     const alpha = alphaNorm <= 0.02 ? 1.0 : alphaNorm;
 
-    const material = new THREE.MeshLambertMaterial({
-      map: null,
-      vertexColors: true,
-      side: THREE.DoubleSide,
-      transparent: isTranslucent,
-      opacity: alpha,
-      alphaTest: isTranslucent ? 0.01 : 0.1,
-      depthWrite: !isTranslucent,
-    });
+    const material = isNative
+      ? new THREE.MeshBasicMaterial({
+          map: null,
+          vertexColors: true,
+          side: THREE.DoubleSide,
+          transparent: isTranslucent,
+          opacity: alpha,
+          alphaTest: isTranslucent ? 0.01 : 0.1,
+          depthWrite: !isTranslucent,
+          fog: false,
+        })
+      : new THREE.MeshLambertMaterial({
+          map: null,
+          vertexColors: true,
+          side: THREE.DoubleSide,
+          transparent: isTranslucent,
+          opacity: alpha,
+          alphaTest: isTranslucent ? 0.01 : 0.1,
+          depthWrite: !isTranslucent,
+        });
 
-    if (!isInterior) {
+    if (isNative) {
+      if (isInterior) {
+        material.color.setHex(0xffffff);
+      } else {
+        material.color.copy(this._currentTodColor);
+      }
+    } else if (!isInterior) {
       const sTint = SEASON_TINTS[season] || SEASON_TINTS.spring;
       material.color.setRGB(sTint[0], sTint[1], sTint[2], THREE.SRGBColorSpace);
     }
@@ -388,8 +421,39 @@ export class MaterialFactory {
     this.releaseTexture(entry.emissiveTexKey, entry);
   }
 
+  _resolveNativeTodColor(lightingState, outColor) {
+    if (lightingState.inInterior) {
+      outColor.setHex(0xffffff);
+      return outColor;
+    }
+    if (lightingState.nativeTint && lightingState.nativeTint.isColor) {
+      outColor.copy(lightingState.nativeTint);
+      return outColor;
+    }
+    const tod = lightingState.timeOfDay || 'day';
+    if (tod === 'auto') {
+      const phase = Number(lightingState.autoCyclePhase);
+      if (Number.isFinite(phase)) {
+        const scaled = ((phase % 1.0) + 1.0) % 1.0 * 4.0;
+        const idx = Math.floor(scaled) % 4;
+        const t = scaled - Math.floor(scaled);
+        this._tmpColorA.setHex(NATIVE_TOD_TINTS[AUTO_TOD_STAGES[idx]]);
+        this._tmpColorB.setHex(NATIVE_TOD_TINTS[AUTO_TOD_STAGES[idx + 1]]);
+        outColor.copy(this._tmpColorA).lerp(this._tmpColorB, t);
+        return outColor;
+      }
+      const sf = Math.max(0.0, Math.min(1.0, Number(lightingState.starFactor) || 0.0));
+      this._tmpColorA.setHex(NATIVE_TOD_TINTS.day);
+      this._tmpColorB.setHex(NATIVE_TOD_TINTS.night);
+      outColor.copy(this._tmpColorA).lerp(this._tmpColorB, sf);
+      return outColor;
+    }
+    outColor.setHex(NATIVE_TOD_TINTS[tod] ?? NATIVE_TOD_TINTS.day);
+    return outColor;
+  }
+
   // -------------------------------------------------------------------------
-  // Per-Frame Water UV Scroll & Night Window Emissive Update
+  // Per-Frame Time-of-Day Tint, Water UV Scroll & Optional Emissive Update
   // -------------------------------------------------------------------------
 
   update(dt, lightingState = {}, season = this.settings.season) {
@@ -418,10 +482,23 @@ export class MaterialFactory {
       : (SEASON_TINTS[season] || SEASON_TINTS.spring);
     this.sharedUniforms.uSeasonTint.value.set(sTint[0], sTint[1], sTint[2]);
 
-    // Gentle night/cave window emissive glow (non-HDR, crisp DS look)
+    // Update native MeshBasicMaterial color tint purely by timeOfDay (or pure #FFFFFF indoors)
+    this._resolveNativeTodColor(lightingState, this._currentTodColor);
+    const inInterior = Boolean(lightingState.inInterior);
+    for (const entry of this._activeEntries) {
+      const mat = entry.material;
+      if (mat && mat.isMeshBasicMaterial) {
+        if (entry.isInterior || inInterior) {
+          mat.color.setHex(0xffffff);
+        } else {
+          mat.color.copy(this._currentTodColor);
+        }
+      }
+    }
+
+    // Gentle night/cave window emissive glow (used by MeshLambertMaterial in diorama mode)
     const tod = lightingState.timeOfDay || 'day';
     const starFactor = Number(lightingState.starFactor) || 0.0;
-    const inInterior = Boolean(lightingState.inInterior);
     const isCave = Boolean(lightingState.isCave);
 
     let nightFactor = 0.0;

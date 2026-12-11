@@ -25,7 +25,14 @@ MAP_HEADER_SIZE = 48
 _INVALID_ID = 0xFFFFFFFF
 
 _WALKABLE_COLLISION_LOW = frozenset(
-    {0x00, 0x02, 0x08, 0x0C, 0x10, 0x40, 0x80, 0x84, 0x88, 0x8C, 0xC0}
+    {0x00, 0x02, 0x08, 0x0C, 0x10, 0x24, 0x40, 0x44, 0x80, 0x84, 0x88, 0x8C, 0xC0}
+)
+
+_TALL_GRASS_BEHAVIORS = frozenset({0x02, 0x04, 0x06, 0x07, 0x0B})
+_WATER_BEHAVIORS = frozenset({0x3D, 0x3F, 0x43, 0x94, 0x95, 0x96, 0x97})
+_WATER_COLLISION_LOW = frozenset({0x16, 0x56})
+_LEDGE_BEHAVIORS = frozenset(
+    {0x38, 0x39, 0x3A, 0x3B, 0x44, 0x45, 0x46, 0x47, 0x72, 0x73, 0x74, 0x75}
 )
 
 _DUNGEON_KEYWORDS = (
@@ -44,10 +51,53 @@ _DUNGEON_KEYWORDS = (
 )
 
 
+def _is_tile_water(collision: int, behavior: int) -> bool:
+    col_lo = collision & 0xFF
+    if (col_lo & 0x01) != 0:
+        return False
+    return col_lo in _WATER_COLLISION_LOW or behavior in _WATER_BEHAVIORS
+
+
+def _is_tile_tall_grass(collision: int, behavior: int) -> bool:
+    if behavior == 0x03:
+        return False
+    col_lo = collision & 0xFF
+    if (col_lo & 0x01) != 0:
+        return False
+    return col_lo == 0x24 or behavior in _TALL_GRASS_BEHAVIORS
+
+
+def _classify_tile_kind(collision: int, behavior: int) -> str:
+    col_lo = collision & 0xFF
+    if 0x60 <= behavior <= 0x6F:
+        return "door"
+    if behavior in _LEDGE_BEHAVIORS:
+        return "ledge"
+    if (col_lo & 0x01) != 0 or (col_lo == 0x00 and behavior == 0x01):
+        return "blocked"
+    if _is_tile_water(collision, behavior):
+        return "water"
+    if _is_tile_tall_grass(collision, behavior):
+        return "tall_grass"
+    if col_lo == 0x10 or behavior == 0x17:
+        return "shallow_water"
+    if behavior == 0x03:
+        return "path"
+    if col_lo in _WALKABLE_COLLISION_LOW:
+        return "walkable"
+    return "blocked"
+
+
 def _is_tile_walkable(collision: int, behavior: int) -> bool:
     col_lo = collision & 0xFF
+    if (col_lo & 0x01) != 0:
+        return False
     if col_lo == 0x00 and behavior == 0x01:
         return False
+    if _is_tile_water(collision, behavior):
+        return False
+    if _is_tile_tall_grass(collision, behavior):
+        return True
     return col_lo in _WALKABLE_COLLISION_LOW
 
 
@@ -118,13 +168,13 @@ def _parse_buildings_section(sec_bytes: bytes | bytearray | memoryview) -> list[
 def _classify_preview_tile(collision: int, behavior: int) -> str:
     if 0x60 <= behavior <= 0x6F:
         return "d"
-    if (0x10 <= behavior <= 0x18) or (0x94 <= behavior <= 0x97):
-        return "a"
-    if behavior in (2, 3, 4, 5, 6, 7, 11, 12, 13):
-        return "g"
-    if 0x38 <= behavior <= 0x3B:
+    if behavior in _LEDGE_BEHAVIORS:
         return "l"
-    if _is_tile_walkable(collision, behavior):
+    if _is_tile_water(collision, behavior):
+        return "a"
+    if _is_tile_tall_grass(collision, behavior):
+        return "g"
+    if behavior == 3 or _is_tile_walkable(collision, behavior):
         return "w"
     return "."
 
@@ -908,6 +958,9 @@ class MapsStore:
                                     "behavior": behavior,
                                     "collision": collision,
                                     "walkable": _is_tile_walkable(collision, behavior),
+                                    "is_tall_grass": _is_tile_tall_grass(collision, behavior),
+                                    "is_water": _is_tile_water(collision, behavior),
+                                    "tile_kind": _classify_tile_kind(collision, behavior),
                                 }
                             )
 

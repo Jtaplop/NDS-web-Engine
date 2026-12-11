@@ -1,7 +1,7 @@
 /**
  * PokéForge Runner — Playable Pokémon White Story Progression & Save Manager
  * Handles starters, party stats/EXP/level-ups, bag, Pokédex, money, chapters,
- * Spanish dialogue resolution, and localStorage persistence.
+ * Spanish dialogue resolution from a/0/5/7 ScriptsStore, and localStorage persistence.
  * Zero external dependencies, zero Unicode emojis.
  */
 
@@ -13,6 +13,7 @@ const REAL_SPEAKERS = [
   'Mamá',
   'Prof.ª Encina',
   'Prof. Encina',
+  'Carrasco Encina',
   'Encina',
   'N',
   'Ghechis',
@@ -20,6 +21,15 @@ const REAL_SPEAKERS = [
   'Millo',
   'Zeo',
   'Maíz',
+  'Aloe',
+  'Camus',
+  'Camila',
+  'Yakón',
+  'Gerania',
+  'Junco',
+  'Lirio',
+  'Iris',
+  'Mirto',
   'Equipo Plasma',
   'Recluta Plasma',
 ];
@@ -98,14 +108,6 @@ const STARTER_TEMPLATES = {
 
 const NATURES = ['Audaz', 'Miedosa', 'Rara', 'Firme', 'Modesta', 'Alegre', 'Serena', 'Activa', 'Dócil', 'Cauta'];
 
-const CHAPTER_OBJECTIVES = [
-  'Elige tu Pokémon inicial (Snivy, Tepig u Oshawott) en Pueblo Arcilla.',
-  'Habla con Mamá y visita el Laboratorio de la Prof.ª Encina.',
-  'Explora la Ruta 1 hacia el norte y atrapa Pokémon salvajes.',
-  'Llega a Pueblo Terracota, escucha a N y cura a tu equipo en el Centro Pokémon.',
-  'Continúa por la Ruta 2 hacia Ciudad Gres y explora toda Teselia.',
-];
-
 function cloneMon(mon) {
   return {
     ...mon,
@@ -124,6 +126,14 @@ function normStr(str) {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
+}
+
+function cleanScriptLine(raw) {
+  return String(raw ?? '')
+    .replace(/\{CMD:[^}]+\}/g, '')
+    .replace(/[\f\r\n]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 export function expForNextLevel(level) {
@@ -187,10 +197,10 @@ export function normalizePokemon(raw, index = 0) {
  * Never invents generic labels like "Habitante de Teselia" or "#9".
  */
 export function parseRealSpeaker(rawText) {
-  const text = String(rawText ?? '').trim();
+  const text = cleanScriptLine(rawText);
   if (!text) return { speaker: null, text: '' };
   const colonIdx = text.indexOf(':');
-  if (colonIdx > 0 && colonIdx <= 22) {
+  if (colonIdx > 0 && colonIdx <= 24) {
     const candidate = text.slice(0, colonIdx).trim();
     const normCand = normStr(candidate);
     const match = REAL_SPEAKERS.find((s) => normStr(s) === normCand);
@@ -213,9 +223,8 @@ export class StoryManager {
   }
 
   _createDefaultState() {
-    // Start with a ready Lv. 5 Tepig so quick explorers never softlock,
-    // while starterChosen remains null so choosing Snivy/Tepig/Oshawott
-    // cleanly sets the player's chosen starter!
+    // Keep a Lv. 5 fallback mon in case of quick fast-travel before opening the gift box,
+    // while starterChosen remains null so choosing Snivy/Tepig/Oshawott sets the real starter.
     const defaultMon = cloneMon(STARTER_TEMPLATES.tepig);
     return {
       version: 1,
@@ -235,22 +244,15 @@ export class StoryManager {
         healedAtCenter: false,
       },
       bag: {
-        pokeball: 10,
-        potion: 5,
-        superPotion: 2,
+        pokeball: 5,
+        potion: 2,
+        superPotion: 0,
         pokedex: false,
         runningShoes: true,
         townMap: true,
       },
       party: [defaultMon],
-      pokedex: {
-        [defaultMon.species_id]: {
-          species_id: defaultMon.species_id,
-          name: defaultMon.name,
-          types: [...defaultMon.types],
-          caught: true,
-        },
-      },
+      pokedex: {},
       savedPosition: null,
       lastSavedAt: null,
     };
@@ -280,8 +282,26 @@ export class StoryManager {
   }
 
   getObjective() {
-    const ch = Math.max(0, Math.min(CHAPTER_OBJECTIVES.length - 1, this.state.chapter | 0));
-    return CHAPTER_OBJECTIVES[ch];
+    const f = this.state.flags || {};
+    if (!f.receivedStarter) {
+      return 'Abre la caja de regalo en tu habitación (2F) y elige tu Pokémon inicial.';
+    }
+    if (!f.talkedMom) {
+      return 'Baja las escaleras y habla con Mamá (1F).';
+    }
+    if (!f.visitedLab) {
+      return 'Sal a Pueblo Arcilla y visita el Laboratorio de la Prof.ª Encina.';
+    }
+    if (this.state.chapter < 3) {
+      return 'Sal hacia el norte a la Ruta 1 y atrapa tu primer Pokémon.';
+    }
+    if (!f.beatN) {
+      return 'Habla con N / Equipo Plasma en Pueblo Terracota y combate.';
+    }
+    if (!f.healedAtCenter) {
+      return 'Cura a tu equipo en el Centro Pokémon de Pueblo Terracota.';
+    }
+    return 'Continúa hacia Ruta 2 y Ciudad Gres.';
   }
 
   getClockString(seasonLabel = 'Primavera') {
@@ -332,6 +352,7 @@ export class StoryManager {
     const chosen = cloneMon(tpl);
     if (!this.state.starterChosen && this.state.party.length <= 1) {
       this.state.party = [chosen];
+      this.state.pokedex = {};
     } else if (this.state.party.length < 6) {
       this.state.party.unshift(chosen);
     } else {
@@ -345,6 +366,28 @@ export class StoryManager {
     this.save();
     this._emit();
     return chosen;
+  }
+
+  markTrainerDefeated(trainerName) {
+    if (trainerName === 'Bel') {
+      this.state.flags.beatBel = true;
+      this.state.chapter = Math.max(this.state.chapter, 1);
+    } else if (trainerName === 'N') {
+      this.state.flags.beatN = true;
+      this.state.chapter = Math.max(this.state.chapter, 4);
+    }
+    this.save();
+    this._emit();
+  }
+
+  markHealedAtCenter() {
+    this.healParty();
+    this.state.flags.healedAtCenter = true;
+    if (this.state.flags.beatN) {
+      this.state.chapter = Math.max(this.state.chapter, 4);
+    }
+    this.save();
+    this._emit();
   }
 
   getBelRivalEncounter() {
@@ -481,15 +524,16 @@ export class StoryManager {
   onEnterZone(zoneInfo) {
     if (!zoneInfo) return;
     const zName = normStr(zoneInfo.locationName || '');
+    const matId = zoneInfo.matrixId ?? 0;
     let changed = false;
 
-    if (zName.includes('ruta 1') && this.state.chapter < 2) {
+    if (zName.includes('ruta 1') && matId === 0 && this.state.chapter < 2) {
       this.state.chapter = 2;
       changed = true;
-    } else if (zName.includes('terracota') && this.state.chapter < 3) {
+    } else if (zName.includes('terracota') && matId === 0 && this.state.chapter < 3) {
       this.state.chapter = 3;
       changed = true;
-    } else if ((zName.includes('ruta 2') || zName.includes('gres')) && this.state.chapter < 4) {
+    } else if ((zName.includes('ruta 2') || zName.includes('gres')) && matId === 0 && this.state.chapter < 4) {
       this.state.chapter = 4;
       changed = true;
     }
@@ -502,18 +546,29 @@ export class StoryManager {
 
   /**
    * Build a story-aware dialogue sequence for an NPC interaction.
-   * Returns { pages: [{ speaker, text }], choices?: [...], context?: string }
+   * Priority:
+   *   1. Pokémon Center Nurse Joy (Chunk #489 / Matrix #13, spriteId 78 / scriptId 2100)
+   *   2. Chapter 0: house_2f (Chunk #505) Gift Box / Bel / Cheren starter selection & Bel rival battle
+   *   3. Chapter 1: house_1f (Chunk #504) Mom healing + $3000 + farewell
+   *   4. Chapter 2: lab_encina (Chunk #506) Prof.ª Encina Pokédex + 5 Poké Balls + 5 Potions
+   *   5. Chapter 3: Pueblo Terracota (Chunk #5) N & Equipo Plasma encounter + Purrloin Lv. 7 battle
+   *   6. Exact ROM lines from a/0/5/7 (npc.dialogues) for all other NPCs
    */
   resolveInteraction({ npc, text, zoneInfo }) {
     const zName = normStr(zoneInfo?.locationName || npc?.zoneName || '');
     const matId = zoneInfo?.matrixId ?? 0;
+    const chunkId = zoneInfo?.chunkId ?? null;
+    const headerId = zoneInfo?.headerId ?? null;
+    const spriteId = npc?.spriteId ?? null;
+    const scriptId = npc?.scriptId ?? null;
 
-    // 1. Pokémon Center Nurse Joy healing (including shared Chunk #489 / Matrix #13 interiors)
+    // 1. Pokémon Center Nurse Joy healing (Chunk #489 / Matrix #13)
     const isPokeCenter =
+      chunkId === 489 ||
+      matId === 13 ||
       zName.includes('centro pokemon') ||
-      zName.includes('pokemon center') ||
-      ((zoneInfo?.chunkId === 489 || matId === 13) && (npc?.spriteId === 78 || !text));
-    if (isPokeCenter) {
+      zName.includes('pokemon center');
+    if (isPokeCenter && (spriteId === 78 || scriptId === 2100)) {
       return {
         context: 'poke_center',
         pages: [
@@ -529,51 +584,84 @@ export class StoryManager {
       };
     }
 
-    // 2. Starter selection in Pueblo Arcilla (or player's house interior)
-    if (zName.includes('arcilla') && !this.state.flags.receivedStarter) {
-      return {
-        context: 'choose_starter',
-        pages: [
-          {
-            speaker: 'Bel',
-            text: '¡Por fin llegas! La Prof.ª Encina ha dejado una caja de regalo con tres Pokémon para nosotros.',
-          },
-          {
-            speaker: 'Prof.ª Encina',
-            text: 'Aquí tienes tres compañeros de Teselia: Snivy (Planta), Tepig (Fuego) y Oshawott (Agua). ¿Cuál eliges para comenzar tu aventura?',
-          },
-        ],
-        choices: [
-          { label: 'Snivy (Planta)', value: 'starter_snivy' },
-          { label: 'Tepig (Fuego)', value: 'starter_tepig' },
-          { label: 'Oshawott (Agua)', value: 'starter_oshawott' },
-        ],
-      };
+    // 2. Capítulo 0: Pueblo Arcilla — Habitación 2F (Chunk #505 / Header #391 / Matrix #40)
+    const inHouse2F = chunkId === 505 || headerId === 391 || matId === 40;
+    if (inHouse2F) {
+      const isStarterTriggerNpc =
+        scriptId === 9 ||
+        spriteId === 208 ||
+        scriptId === 7 ||
+        spriteId === 7 ||
+        scriptId === 8 ||
+        spriteId === 134 ||
+        scriptId === 12 ||
+        scriptId === 14;
+
+      if (!this.state.flags.receivedStarter && isStarterTriggerNpc) {
+        return {
+          context: 'choose_starter',
+          pages: [
+            {
+              speaker: 'Cheren',
+              text: 'La Prof.ª Encina ha dejado una caja de regalo sobre la mesa con tres Pokémon para nosotros.',
+            },
+            {
+              speaker: 'Bel',
+              text: '¡Qué emoción! Abre la caja y elige primero tu compañero Pokémon de Teselia.',
+            },
+          ],
+          choices: [
+            { label: 'Snivy (Planta)', value: 'starter_snivy' },
+            { label: 'Tepig (Fuego)', value: 'starter_tepig' },
+            { label: 'Oshawott (Agua)', value: 'starter_oshawott' },
+          ],
+        };
+      }
+
+      if (this.state.flags.receivedStarter && !this.state.flags.beatBel && (spriteId === 134 || scriptId === 8)) {
+        return {
+          context: 'bel_challenge',
+          pages: [
+            {
+              speaker: 'Bel',
+              text: '¡Vamos a probar nuestros nuevos Pokémon en un combate amistoso antes de bajar las escaleras!',
+            },
+          ],
+          choices: [
+            { label: 'Sí, combatir con Bel', value: 'battle_bel' },
+            { label: 'Bajar primero', value: 'skip_bel' },
+          ],
+        };
+      }
     }
 
-    // 3. Mom / Lab progression inside Pueblo Arcilla interiors
-    if (zName.includes('arcilla') && matId !== 0 && !this.state.flags.talkedMom) {
+    // 3. Capítulo 1: Casa del Jugador 1F (Chunk #504 / Header #390 / Matrix #39)
+    const inHouse1F = chunkId === 504 || headerId === 390 || matId === 39;
+    if (inHouse1F && !this.state.flags.talkedMom && (spriteId === 147 || scriptId === 2)) {
       this.state.flags.talkedMom = true;
       this.state.money = Math.max(this.state.money, 3000);
       this.healParty();
       this.state.chapter = Math.max(this.state.chapter, 1);
       this.save();
+      this._emit();
       return {
         context: 'mom_heal',
         pages: [
           {
             speaker: 'Mamá',
-            text: '¡Qué emoción verte empezar tu viaje por Teselia! He curado a tus Pokémon y guardado $3000 en tu bolsa.',
+            text: '¡Qué emoción verte empezar tu viaje por Teselia! He curado a tu equipo y guardado $3000 en tu mochila.',
           },
           {
             speaker: 'Mamá',
-            text: 'No olvides pasar por el Laboratorio de la Prof.ª Encina antes de salir hacia la Ruta 1.',
+            text: 'Sal a Pueblo Arcilla y visita el Laboratorio de la Prof.ª Encina para recibir tu Pokédex.',
           },
         ],
       };
     }
 
-    if ((zName.includes('laboratorio') || (zName.includes('arcilla') && !this.state.flags.visitedLab && this.state.flags.receivedStarter))) {
+    // 4. Capítulo 2: Laboratorio de la Prof.ª Encina (Chunk #506 / Header #396 / Matrix #42)
+    const inEncinaLab = chunkId === 506 || headerId === 396 || matId === 42;
+    if (inEncinaLab && !this.state.flags.visitedLab && (spriteId === 105 || scriptId === 2)) {
       this.state.flags.visitedLab = true;
       this.state.bag.pokedex = true;
       this.state.bag.pokeball = (this.state.bag.pokeball || 0) + 5;
@@ -590,37 +678,71 @@ export class StoryManager {
           },
           {
             speaker: 'Prof.ª Encina',
-            text: 'Sal hacia el norte por la Ruta 1 para encontrar Pokémon salvajes y llegar a Pueblo Terracota.',
+            text: 'Sal hacia el norte a la Ruta 1, atrapa tu primer Pokémon salvaje y continúa hacia Pueblo Terracota.',
           },
         ],
       };
     }
 
-    // 4. Pueblo Terracota — N & Equipo Plasma story encounter
-    if (zName.includes('terracota') && !this.state.flags.beatN) {
-      this.state.flags.metN = true;
-      this.state.chapter = Math.max(this.state.chapter, 3);
-      this.save();
+    // 5. Capítulo 3: Pueblo Terracota (Chunk #5 / Header #397) — N & Equipo Plasma
+    const inTerracota = chunkId === 5 || headerId === 397 || (zName.includes('terracota') && matId === 0);
+    if (inTerracota && (spriteId === 103 || spriteId === 100 || spriteId === 98 || spriteId === 99)) {
+      if (!this.state.flags.beatN) {
+        this.state.flags.metN = true;
+        this.state.chapter = Math.max(this.state.chapter, 3);
+        this.save();
+        this._emit();
+        return {
+          context: 'terracota_n',
+          pages: [
+            {
+              speaker: 'Ghechis',
+              text: 'Habitantes de Teselia, es hora de escuchar el mensaje del Equipo Plasma sobre la liberación de los Pokémon.',
+            },
+            {
+              speaker: 'N',
+              text: 'Tu Pokémon... acaba de decirme algo. Me llamo N. Quiero escuchar su voz en combate contra mi Purrloin.',
+            },
+          ],
+          choices: [
+            { label: 'Sí, combatir con N', value: 'battle_n' },
+            { label: 'Ahora no', value: 'skip_n' },
+          ],
+        };
+      }
+      if (spriteId === 103) {
+        return {
+          context: 'npc',
+          pages: [
+            {
+              speaker: 'N',
+              text: 'Pude escuchar lo que siente tu Pokémon... Seguiré recorriendo Teselia buscando mi propia verdad.',
+            },
+          ],
+        };
+      }
+    }
+
+    // 6. Real ROM NPC dialogues parsed from a/0/5/7 by ScriptsStore
+    const rawDialogues = Array.isArray(npc?.dialogues) ? npc.dialogues : [];
+    const romPages = [];
+    for (const line of rawDialogues) {
+      const parsed = parseRealSpeaker(line);
+      if (parsed.text) {
+        romPages.push({
+          speaker: parsed.speaker,
+          text: parsed.text,
+        });
+      }
+    }
+    if (romPages.length > 0) {
       return {
-        context: 'terracota_n',
-        pages: [
-          {
-            speaker: 'N',
-            text: 'Tu Pokémon... acaba de decirme algo. Me llamo N. Quiero escuchar la voz de tus Pokémon en combate.',
-          },
-          {
-            speaker: 'N',
-            text: '¿Aceptas combatir contra mi Purrloin para demostrarme lo que sienten tus compañeros?',
-          },
-        ],
-        choices: [
-          { label: 'Sí, combatir con N', value: 'battle_n' },
-          { label: 'Ahora no', value: 'skip_n' },
-        ],
+        context: 'npc',
+        pages: romPages,
       };
     }
 
-    // 5. Default clean dialogue from ROM (strip any fake speaker labels, preserve real names only)
+    // 7. Fallback clean dialogue
     const parsed = parseRealSpeaker(text);
     return {
       context: 'npc',

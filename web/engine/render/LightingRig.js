@@ -9,6 +9,22 @@ const SHADOW_MAP_SIZE = 2048;
 const OUTDOOR_SHADOW_HALF_EXTENT = 360.0; // 45 x 45 tiles (45 * 16 = 720 world units)
 const INTERIOR_SHADOW_HALF_EXTENT = 200.0;
 
+const NATIVE_SKY_COLORS = {
+  morning: 0xb8dcfa,
+  day: 0x88c8f8,
+  sunset: 0xf6b088,
+  night: 0x141d38,
+};
+
+const NATIVE_TINT_COLORS = {
+  morning: 0xffe2c4,
+  day: 0xffffff,
+  sunset: 0xffb884,
+  night: 0x7a90c8,
+};
+
+const AUTO_STAGES = ['night', 'morning', 'day', 'sunset', 'night'];
+
 const TIME_PRESETS = {
   morning: {
     skyTop: [0.30, 0.56, 0.90],
@@ -213,7 +229,11 @@ export class LightingRig {
     this.skyDome.renderOrder = -1000;
     this.scene.add(this.skyDome);
 
-    this._interiorBgColor = new THREE.Color().setRGB(0.032, 0.038, 0.055, THREE.SRGBColorSpace);
+    this._interiorBgColor = new THREE.Color(0x0a0d14);
+    this._nativeSkyColor = new THREE.Color(NATIVE_SKY_COLORS.day);
+    this._nativeTintColor = new THREE.Color(NATIVE_TINT_COLORS.day);
+    this._tmpColorA = new THREE.Color();
+    this._tmpColorB = new THREE.Color();
 
     // Reusable scratch vectors for zero-allocation texel snapping
     this._sunDirVec = new THREE.Vector3();
@@ -224,6 +244,35 @@ export class LightingRig {
     this._focusVec = new THREE.Vector3();
     this._snappedTarget = new THREE.Vector3();
     this._tmpColor = new THREE.Color();
+  }
+
+  getNativeTintColor() {
+    return this._nativeTintColor;
+  }
+
+  _updateNativeColors(timeOfDay, inInterior) {
+    if (inInterior) {
+      this._nativeSkyColor.copy(this._interiorBgColor);
+      this._nativeTintColor.setHex(0xffffff);
+      return;
+    }
+    if (timeOfDay === 'auto') {
+      const scaled = this.autoCyclePhase * 4.0;
+      const idx = Math.floor(scaled) % 4;
+      const t = scaled - Math.floor(scaled);
+      const stA = AUTO_STAGES[idx];
+      const stB = AUTO_STAGES[idx + 1];
+      this._tmpColorA.setHex(NATIVE_SKY_COLORS[stA]);
+      this._tmpColorB.setHex(NATIVE_SKY_COLORS[stB]);
+      this._nativeSkyColor.copy(this._tmpColorA).lerp(this._tmpColorB, t);
+
+      this._tmpColorA.setHex(NATIVE_TINT_COLORS[stA]);
+      this._tmpColorB.setHex(NATIVE_TINT_COLORS[stB]);
+      this._nativeTintColor.copy(this._tmpColorA).lerp(this._tmpColorB, t);
+      return;
+    }
+    this._nativeSkyColor.setHex(NATIVE_SKY_COLORS[timeOfDay] ?? NATIVE_SKY_COLORS.day);
+    this._nativeTintColor.setHex(NATIVE_TINT_COLORS[timeOfDay] ?? NATIVE_TINT_COLORS.day);
   }
 
   /**
@@ -280,6 +329,7 @@ export class LightingRig {
     const sTint = inInterior ? [1, 1, 1] : (SEASON_TINTS[season] || SEASON_TINTS.spring);
 
     const isNative = visualStyle === 'native' || visualStyle === 'classic';
+    this._updateNativeColors(timeOfDay, inInterior);
 
     this._sunDirVec.set(preset.sunDir[0], preset.sunDir[1], preset.sunDir[2]).normalize();
 
@@ -328,10 +378,14 @@ export class LightingRig {
 
     this._snapShadowToTexel(focusX, focusY, focusZ, targetHalfExtent);
 
-    // Sky dome vs cozy indoor dark studio backdrop
+    // Sky backdrop vs cozy indoor dark studio backdrop
     if (inInterior) {
       this.skyDome.visible = false;
       this.scene.background = this._interiorBgColor;
+      this.scene.fog = null;
+    } else if (isNative) {
+      this.skyDome.visible = false;
+      this.scene.background = this._nativeSkyColor;
       this.scene.fog = null;
     } else {
       this.skyDome.visible = true;

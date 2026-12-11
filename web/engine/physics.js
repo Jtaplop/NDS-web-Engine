@@ -9,14 +9,19 @@ import { HALF_CHUNK, CHUNK_SIZE, TILE_SIZE, GRID_SIZE } from './streamer.js';
 export const FIXED_DT = 1 / 60;
 export const MAX_SUB_STEPS = 4;
 
-const TALL_GRASS_BEHAVIORS = new Set([2, 3, 4, 5, 6, 7, 11, 12, 13]);
-
-// Standard Gen 5 ledge behaviors
+// Standard Gen 4 & Gen 5 one-way jump ledge behaviors
 const LEDGE_DIRS = {
   0x38: { dx: 1, dy: 0, dir: 'east' },
   0x39: { dx: -1, dy: 0, dir: 'west' },
   0x3a: { dx: 0, dy: -1, dir: 'north' },
   0x3b: { dx: 0, dy: 1, dir: 'south' },
+  0x45: { dx: -1, dy: 0, dir: 'west' },
+  0x46: { dx: 0, dy: -1, dir: 'north' },
+  0x47: { dx: 0, dy: 1, dir: 'south' },
+  0x72: { dx: 1, dy: 0, dir: 'east' },
+  0x73: { dx: -1, dy: 0, dir: 'west' },
+  0x74: { dx: 0, dy: -1, dir: 'north' },
+  0x75: { dx: 0, dy: 1, dir: 'south' },
 };
 
 const DIR_DELTAS = {
@@ -25,6 +30,27 @@ const DIR_DELTAS = {
   west: { dx: -1, dy: 0 },
   east: { dx: 1, dy: 0 },
 };
+
+export function isTallGrassTile(tile) {
+  if (!tile) return false;
+  if (tile.behavior === 0x03) return false;
+  if (tile.is_tall_grass === true) return true;
+  const colLo = (tile.collision || 0) & 0xff;
+  if (colLo & 0x01) return false;
+  if (colLo === 0x24) return true;
+  const beh = tile.behavior || 0;
+  return beh === 0x02 || beh === 0x04 || beh === 0x06 || beh === 0x07 || beh === 0x0b;
+}
+
+export function isWaterTile(tile) {
+  if (!tile) return false;
+  const colLo = (tile.collision || 0) & 0xff;
+  if (colLo & 0x01) return false;
+  if (tile.is_water === true) return true;
+  if (colLo === 0x16 || colLo === 0x56) return true;
+  const beh = tile.behavior || 0;
+  return beh === 0x3d || beh === 0x3f || beh === 0x43 || (beh >= 0x94 && beh <= 0x97);
+}
 
 function isDoorBehavior(beh) {
   return beh >= 0x60 && beh <= 0x6f;
@@ -92,7 +118,10 @@ function createStateSnapshot() {
     isJumping: false,
     jumpHeight: 0,
     inTallGrass: false,
+    isSurfing: false,
     walkPhase: 0,
+    stepParity: 0,
+    stepProgress: 0,
     noclip: false,
     stepCount: 0,
   };
@@ -130,7 +159,11 @@ export class OverworldPhysics {
     this.isJumping = false;
     this.jumpHeight = 0;
     this.inTallGrass = false;
+    this.isSurfing = false;
     this.walkPhase = 0;
+    this.stepParity = 0;
+    this.stepProgress = 0;
+    this._surfBobPhase = 0;
     this.noclip = false;
 
     // Interpolation state for tile-to-tile movement
@@ -160,6 +193,7 @@ export class OverworldPhysics {
     // Movement speeds
     this.walkTileDuration = 0.21; // ~4.76 tiles/sec
     this.runTileDuration = 0.115; // ~8.7 tiles/sec
+    this.surfTileDuration = 0.15; // smooth swimming speed
     this.ledgeDuration = 0.34;
     this.noclipSpeed = 240.0; // world units/sec
     this.noclipBoostSpeed = 560.0;
@@ -171,7 +205,7 @@ export class OverworldPhysics {
     this._inputVec = { ix: 0, iz: 0 };
     this._offsetScratch = { mx: 0, my: 0, tileX: 0, tileY: 0 };
     this._ledgeLandingScratch = { mx: 0, my: 0, tileX: 0, tileY: 0 };
-    this._walkResultScratch = { allowed: false, tile: null, isLedge: false, isDoor: false, ledge: null };
+    this._walkResultScratch = { allowed: false, tile: null, isLedge: false, isShoreHop: false, isWater: false, ledge: null };
     this._worldPosScratch = { x: 0, z: 0 };
   }
 
@@ -193,7 +227,10 @@ export class OverworldPhysics {
     target.isJumping = this.isJumping;
     target.jumpHeight = this.jumpHeight;
     target.inTallGrass = this.inTallGrass;
+    target.isSurfing = this.isSurfing;
     target.walkPhase = this.walkPhase;
+    target.stepParity = this.stepParity;
+    target.stepProgress = this.stepProgress;
     target.noclip = this.noclip;
     target.stepCount = this._stepCount;
     return target;
@@ -220,7 +257,10 @@ export class OverworldPhysics {
     p.isJumping = c.isJumping;
     p.jumpHeight = c.jumpHeight;
     p.inTallGrass = c.inTallGrass;
+    p.isSurfing = c.isSurfing;
     p.walkPhase = c.walkPhase;
+    p.stepParity = c.stepParity;
+    p.stepProgress = c.stepProgress;
     p.noclip = c.noclip;
     p.stepCount = c.stepCount;
   }
@@ -249,7 +289,9 @@ export class OverworldPhysics {
     this.isMoving = false;
     this.isJumping = false;
     this.jumpHeight = 0;
-    this.inTallGrass = !!(tile && TALL_GRASS_BEHAVIORS.has(tile.behavior));
+    this.stepProgress = 0;
+    this.inTallGrass = isTallGrassTile(tile);
+    this.isSurfing = isWaterTile(tile);
     this._warpCooldown = 0.65;
     this._accumulator = 0;
 
@@ -395,7 +437,8 @@ export class OverworldPhysics {
     res.allowed = false;
     res.tile = null;
     res.isLedge = false;
-    res.isDoor = false;
+    res.isShoreHop = false;
+    res.isWater = false;
     res.ledge = null;
 
     const cell = this.streamer.getMatrixCell(mx, my);
@@ -418,13 +461,22 @@ export class OverworldPhysics {
     }
 
     const beh = tile.behavior || 0;
+    const colLo = (tile.collision || 0) & 0xff;
     const targetY = elevationToWorldY(tile.elevation, ch, tileX, tileY);
 
-    // Check 1-way ledge
+    // Check 1-way jump ledges (0x38..0x3B, 0x45..0x47, 0x72..0x75)
     if (LEDGE_DIRS[beh]) {
       const ledge = LEDGE_DIRS[beh];
       if (ledge.dir === moveDir) {
-        if (!this.noclip && this.npcManager && this.npcManager.isOccupiedByNpc(mx, my, tileX, tileY, targetY)) {
+        const landing = this._offsetTile(mx, my, tileX, tileY, ledge.dx, ledge.dy, this._ledgeLandingScratch);
+        const landingTile = this.streamer.getTileAt(landing.mx, landing.my, landing.tileX, landing.tileY);
+        if (!landingTile) return res;
+        if (((landingTile.collision || 0) & 0x01) !== 0) return res;
+        if (!landingTile.walkable && !isTallGrassTile(landingTile) && !isWaterTile(landingTile)) return res;
+
+        const landingChunk = this.streamer.getChunkAtMatrix(landing.mx, landing.my);
+        const landingY = elevationToWorldY(landingTile.elevation, landingChunk, landing.tileX, landing.tileY);
+        if (!this.noclip && this.npcManager && this.npcManager.isOccupiedByNpc(landing.mx, landing.my, landing.tileX, landing.tileY, landingY)) {
           return res;
         }
         res.allowed = true;
@@ -436,19 +488,50 @@ export class OverworldPhysics {
       return res;
     }
 
-    // Allow stepping onto doors/warps even if collision bit is set
-    if (isDoorBehavior(beh)) {
+    // Check Gen 5 shoreline / pier Surf border (behavior 0x44, col_lo 0x83):
+    // Allows hopping between dry land and surfable water without clipping into cliffs.
+    if (beh === 0x44) {
+      const delta = DIR_DELTAS[moveDir];
+      if (!delta) return res;
+      const landing = this._offsetTile(mx, my, tileX, tileY, delta.dx, delta.dy, this._ledgeLandingScratch);
+      const landingTile = this.streamer.getTileAt(landing.mx, landing.my, landing.tileX, landing.tileY);
+      if (!landingTile) return res;
+      const landingWater = isWaterTile(landingTile);
+      const landingLand =
+        !landingWater &&
+        ((landingTile.collision || 0) & 0x01) === 0 &&
+        (landingTile.walkable || isTallGrassTile(landingTile));
+      const canHop = (!this.isSurfing && landingWater) || (this.isSurfing && landingLand);
+      if (!canHop) return res;
+
+      const landingChunk = this.streamer.getChunkAtMatrix(landing.mx, landing.my);
+      const landingY = elevationToWorldY(landingTile.elevation, landingChunk, landing.tileX, landing.tileY);
+      if (!this.noclip && this.npcManager && this.npcManager.isOccupiedByNpc(landing.mx, landing.my, landing.tileX, landing.tileY, landingY)) {
+        return res;
+      }
+      res.allowed = true;
+      res.tile = tile;
+      res.isLedge = true;
+      res.isShoreHop = true;
+      res.ledge = delta;
+      return res;
+    }
+
+    // Surfable water tiles (is_water / col_lo 0x16 / beh 0x3F etc.)
+    if (isWaterTile(tile)) {
       if (!this.noclip && this.npcManager && this.npcManager.isOccupiedByNpc(mx, my, tileX, tileY, targetY)) {
         return res;
       }
       res.allowed = true;
       res.tile = tile;
-      res.isDoor = true;
+      res.isWater = true;
       return res;
     }
 
-    const blocked = !tile.walkable || (tile.collision & 1) !== 0;
-    if (blocked) {
+    // Strictly enforce solid/blocked tiles ((col_lo & 1) !== 0 or !walkable).
+    // Doors/warps are already handled by _findWarpAt() before _canWalkInto().
+    const isWalkableGround = Boolean(tile.walkable || isTallGrassTile(tile));
+    if (!isWalkableGround || (colLo & 0x01) !== 0) {
       return res;
     }
 
@@ -479,6 +562,12 @@ export class OverworldPhysics {
       return this._syncStateSnapshot(this._currState);
     }
 
+    if (this.isSurfing) {
+      this._surfBobPhase += fixedDt * 4.2;
+    } else {
+      this._surfBobPhase = 0;
+    }
+
     // Advance active tile-to-tile interpolation
     if (this._moveActive) {
       this._moveT += fixedDt / this._moveDuration;
@@ -488,7 +577,9 @@ export class OverworldPhysics {
       this.y = this._startY + (this._targetY - this._startY) * t;
       this.z = this._startZ + (this._targetZ - this._startZ) * t;
       this.jumpHeight = this._jumpArcHeight > 0 ? Math.sin(t * Math.PI) * this._jumpArcHeight : 0;
-      this.walkPhase += fixedDt * (this.isRunning ? 15.0 : 9.5);
+      this.stepProgress = t;
+      const rate = this.isRunning ? 2.4 : 1.75;
+      this.walkPhase = Math.max(0.01, (this._stepCount * 2 + Math.min(0.999, t) * 2) / rate);
       this.isMoving = true;
 
       if (this._moveT >= 1.0) {
@@ -504,6 +595,9 @@ export class OverworldPhysics {
             if (this._moveActive && overshootSec > 0) {
               const frac = Math.min(0.45, overshootSec / this._moveDuration);
               this._moveT = frac;
+              this.stepProgress = frac;
+              const chainRate = this.isRunning ? 2.4 : 1.75;
+              this.walkPhase = Math.max(0.01, (this._stepCount * 2 + Math.min(0.999, frac) * 2) / chainRate);
               this.x = this._startX + (this._targetX - this._startX) * frac;
               this.y = this._startY + (this._targetY - this._startY) * frac;
               this.z = this._startZ + (this._targetZ - this._startZ) * frac;
@@ -513,6 +607,7 @@ export class OverworldPhysics {
             this.isMoving = false;
             this.isJumping = false;
             this.jumpHeight = 0;
+            this.stepProgress = 0;
           }
         }
       }
@@ -525,6 +620,7 @@ export class OverworldPhysics {
         this.isMoving = false;
         this.isJumping = false;
         this.jumpHeight = 0;
+        this.stepProgress = 0;
       }
 
       if (!this._moveActive) {
@@ -573,8 +669,9 @@ export class OverworldPhysics {
     const c = this._currState;
     const out = this._interpState;
 
+    const surfBob = c.isSurfing && !c.isJumping ? Math.sin(this._surfBobPhase) * 0.9 : 0;
     out.x = p.x + (c.x - p.x) * a;
-    out.y = p.y + (c.y - p.y) * a;
+    out.y = p.y + (c.y - p.y) * a + surfBob;
     out.z = p.z + (c.z - p.z) * a;
     out.jumpHeight = p.jumpHeight + (c.jumpHeight - p.jumpHeight) * a;
     out.walkPhase = p.walkPhase + (c.walkPhase - p.walkPhase) * a;
@@ -588,6 +685,15 @@ export class OverworldPhysics {
     out.isRunning = c.isRunning;
     out.isJumping = c.isJumping;
     out.inTallGrass = c.inTallGrass;
+    out.isSurfing = c.isSurfing;
+    out.stepParity = c.stepParity;
+    if (!c.isMoving) {
+      out.stepProgress = 0;
+    } else if (p.isMoving && p.stepParity === c.stepParity && c.stepProgress >= p.stepProgress) {
+      out.stepProgress = p.stepProgress + (c.stepProgress - p.stepProgress) * a;
+    } else {
+      out.stepProgress = c.stepProgress;
+    }
     out.noclip = c.noclip;
     out.stepCount = c.stepCount;
     return out;
@@ -627,19 +733,6 @@ export class OverworldPhysics {
         delta.dy,
         this._ledgeLandingScratch
       );
-      const landingTile = this.streamer.getTileAt(landing.mx, landing.my, landing.tileX, landing.tileY);
-      const landingChunk = this.streamer.getChunkAtMatrix(landing.mx, landing.my);
-      const landingY = landingTile
-        ? elevationToWorldY(landingTile.elevation, landingChunk, landing.tileX, landing.tileY)
-        : this.y;
-      if (
-        !this.noclip &&
-        this.npcManager &&
-        this.npcManager.isOccupiedByNpc(landing.mx, landing.my, landing.tileX, landing.tileY, landingY)
-      ) {
-        this.isMoving = false;
-        return;
-      }
       finalDest = landing;
       isLedgeJump = true;
     }
@@ -658,6 +751,7 @@ export class OverworldPhysics {
       finalDest.tileX,
       finalDest.tileY
     );
+    const destIsWater = isWaterTile(landingTile);
 
     this._startX = this.x;
     this._startY = this.y;
@@ -673,13 +767,21 @@ export class OverworldPhysics {
     this._targetTileY = finalDest.tileY;
 
     this._moveT = 0;
+    this.stepProgress = 0;
     this._moveDuration = isLedgeJump
-      ? this.ledgeDuration
+      ? (check.isShoreHop ? 0.26 : this.ledgeDuration)
+      : destIsWater || this.isSurfing
+      ? (this.isRunning ? this.runTileDuration : this.surfTileDuration)
       : this.isRunning
       ? this.runTileDuration
       : this.walkTileDuration;
-    this._jumpArcHeight = isLedgeJump ? 18.0 : 0.0;
+    this._jumpArcHeight = isLedgeJump ? (check.isShoreHop ? 10.0 : 18.0) : 0.0;
     this.isJumping = isLedgeJump;
+    if (destIsWater) {
+      this.isSurfing = true;
+    } else if (!check.isShoreHop && this.isSurfing && !destIsWater) {
+      this.isSurfing = false;
+    }
     this._moveActive = true;
     this.isMoving = true;
   }
@@ -698,7 +800,9 @@ export class OverworldPhysics {
     this._moveActive = false;
     this.isJumping = false;
     this.jumpHeight = 0;
+    this.stepProgress = 0;
     this._stepCount++;
+    this.stepParity = this._stepCount & 1;
 
     // Stream neighboring chunks seamlessly when crossing a chunk border
     if (this.mx !== prevMx || this.my !== prevMy) {
@@ -706,7 +810,8 @@ export class OverworldPhysics {
     }
 
     const tile = this.streamer.getTileAt(this.mx, this.my, this.tileX, this.tileY);
-    this.inTallGrass = !!(tile && TALL_GRASS_BEHAVIORS.has(tile.behavior));
+    this.inTallGrass = isTallGrassTile(tile);
+    this.isSurfing = isWaterTile(tile);
     this._syncStateSnapshot(this._currState);
 
     if (this.inTallGrass && this.onGrassRustle) {

@@ -12,7 +12,7 @@
  */
 
 import { CHUNK_SIZE, HALF_CHUNK, TILE_SIZE, GRID_SIZE } from './streamer.js';
-import { elevationToWorldY } from './physics.js';
+import { elevationToWorldY, isWaterTile } from './physics.js';
 
 const DIR_DELTAS = {
   north: { dx: 0, dy: -1 },
@@ -128,11 +128,15 @@ function isDoorBehavior(beh) {
 }
 
 function isLedgeBehavior(beh) {
-  return beh >= 0x38 && beh <= 0x3b;
+  return (
+    (beh >= 0x38 && beh <= 0x3b) ||
+    (beh >= 0x44 && beh <= 0x47) ||
+    (beh >= 0x72 && beh <= 0x75)
+  );
 }
 
 function isWaterBehavior(beh) {
-  return (beh >= 0x10 && beh <= 0x18) || (beh >= 0x94 && beh <= 0x97);
+  return beh === 0x3d || beh === 0x3f || beh === 0x43 || (beh >= 0x94 && beh <= 0x97);
 }
 
 function resolveNpcElevInput(rawNpc) {
@@ -299,12 +303,17 @@ export class NpcManager {
           prevZ: worldPos.z,
           prevYaw: yaw,
           prevWalkPhase: 0,
+          prevStepProgress: 0,
 
           currX: worldPos.x,
           currY: worldY,
           currZ: worldPos.z,
           currYaw: yaw,
           currWalkPhase: 0,
+          currStepProgress: 0,
+
+          stepCount: 0,
+          stepParity: 0,
 
           facing,
           targetYaw: yaw,
@@ -438,11 +447,11 @@ export class NpcManager {
     }
 
     const beh = tile.behavior || 0;
-    if (isDoorBehavior(beh) || isLedgeBehavior(beh) || isWaterBehavior(beh)) {
+    if (isDoorBehavior(beh) || isLedgeBehavior(beh) || isWaterTile(tile) || isWaterBehavior(beh)) {
       return { walkable: false, targetY: currentY };
     }
 
-    if (!tile.walkable || (tile.collision & 1) !== 0) {
+    if (!tile.walkable || ((tile.collision || 0) & 1) !== 0) {
       return { walkable: false, targetY: currentY };
     }
 
@@ -528,6 +537,7 @@ export class NpcManager {
     npc.targetYaw = facingToYaw(dir);
     npc.isMoving = true;
     npc.moveT = 0;
+    npc.currStepProgress = 0;
     npc.startX = npc.currX;
     npc.startY = npc.currY;
     npc.startZ = npc.currZ;
@@ -562,6 +572,7 @@ export class NpcManager {
       npc.prevZ = npc.currZ;
       npc.prevYaw = npc.currYaw;
       npc.prevWalkPhase = npc.currWalkPhase;
+      npc.prevStepProgress = npc.currStepProgress;
 
       // Update anti-softlock yield timer
       if (npc.yielding) {
@@ -587,7 +598,8 @@ export class NpcManager {
         npc.currX = lerp(npc.startX, npc.targetX, t);
         npc.currY = lerp(npc.startY, npc.targetY, t);
         npc.currZ = lerp(npc.startZ, npc.targetZ, t);
-        npc.currWalkPhase += fixedDt * 8.2;
+        npc.currStepProgress = t;
+        npc.currWalkPhase = Math.max(0.01, (npc.stepCount * 2 + Math.min(0.999, t) * 2) / 1.75);
 
         if (npc.moveT >= 1.0) {
           npc.mx = npc.targetMx;
@@ -599,6 +611,9 @@ export class NpcManager {
           npc.currZ = npc.targetZ;
           npc.isMoving = false;
           npc.moveT = 0;
+          npc.currStepProgress = 0;
+          npc.stepCount = (npc.stepCount || 0) + 1;
+          npc.stepParity = npc.stepCount & 1;
 
           if (npc.movementType === 0x04 || npc.movementType === 0x05) {
             npc.actionTimer = this._randRange(0.08, 0.22);
@@ -608,6 +623,8 @@ export class NpcManager {
         }
         continue;
       }
+
+      npc.currStepProgress = 0;
 
       if (paused || npc.dialoguePauseTimer > 0) {
         continue;
@@ -708,6 +725,8 @@ export class NpcManager {
           z: 0,
           yaw: 0,
           walkPhase: 0,
+          stepParity: 0,
+          stepProgress: 0,
           facing: 'south',
           isMoving: false,
           yielding: false,
@@ -729,6 +748,14 @@ export class NpcManager {
       out.z = lerp(npc.prevZ, npc.currZ, a);
       out.yaw = lerpAngle(npc.prevYaw, npc.currYaw, a);
       out.walkPhase = lerp(npc.prevWalkPhase, npc.currWalkPhase, a);
+      out.stepParity = npc.stepParity;
+      if (!npc.isMoving) {
+        out.stepProgress = 0;
+      } else if (npc.currStepProgress >= npc.prevStepProgress) {
+        out.stepProgress = lerp(npc.prevStepProgress, npc.currStepProgress, a);
+      } else {
+        out.stepProgress = npc.currStepProgress;
+      }
       out.facing = npc.facing;
       out.isMoving = npc.isMoving;
       out.yielding = npc.yielding;

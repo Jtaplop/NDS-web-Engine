@@ -25,7 +25,8 @@ const CAVE_NAME_REGEX = /(cave|cueva|cavern|tunnel|electrorroca|chargestone|well
 const MAX_GPU_UPLOAD_MS = 2.0;
 
 function srgbToLinear(c) {
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  const v = c <= 0 ? 0 : c >= 1 ? 1 : c;
+  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
 }
 
 function resolveBuildingRotationRad(b) {
@@ -152,11 +153,12 @@ export class RenderEngine {
   _initSharedAssets() {
     this._placeholderGeo = new THREE.BoxGeometry(28, 28, 28);
     this._placeholderGeo.translate(0, 14, 0);
-    this._placeholderMat = new THREE.MeshLambertMaterial({
+    this._placeholderMat = new THREE.MeshBasicMaterial({
       color: 0x6ba8f2,
       transparent: true,
       opacity: 0.35,
       depthWrite: false,
+      fog: false,
     });
   }
 
@@ -217,7 +219,7 @@ export class RenderEngine {
   }
 
   getCameraPitch() {
-    return this.cameraRig ? this.cameraRig.getPitch() : 0.92;
+    return this.cameraRig ? this.cameraRig.getPitch() : 0.86;
   }
 
   getChunkGroundY(mx, my, tx, ty) {
@@ -768,7 +770,7 @@ export class RenderEngine {
     this.buildingsGroup.visible = Boolean(this.settings.showBuildings);
     this.overlayGroup.visible = Boolean(this.settings.showCollisionOverlay);
 
-    // 2. Update CameraRig with smooth exponential damping & authentic Gen 5 DS framing
+    // 2. Update CameraRig with tight Gen 5 DS framing
     this.cameraRig.update(clampedDt, playerState, {
       cameraMode: this.settings.cameraMode,
       cameraZoom: this.settings.cameraZoom,
@@ -776,10 +778,7 @@ export class RenderEngine {
       activeChunks,
     });
 
-    // 3. Update authentic pixel-art overworld sprites (player + NPCs, camera-relative facing)
-    const charsRendered = this._updateCharacters(clampedDt, playerState, activeChunks, npcStates);
-
-    // 4. Update LightingRig (Gen 5 time-of-day tinting, sky dome, fog, crisp indoor dark backdrop)
+    // 3. Update LightingRig (clean outdoor sky / interior #0A0D14 backdrop & time-of-day tint)
     this.lightingRig.update(clampedDt, {
       timeOfDay: this.settings.timeOfDay,
       season: this.settings.season,
@@ -793,25 +792,32 @@ export class RenderEngine {
       cameraPos: this.cameraRig.camera.position,
     });
 
-    // 5. Update animated water UV scroll & night window emissive glow
+    // 4. Update native time-of-day tint, animated water UV scroll & sprite tinting
+    const nativeTint = this.lightingRig.getNativeTintColor();
     const lightingState = {
       timeOfDay: this.settings.timeOfDay,
+      autoCyclePhase: this.lightingRig.autoCyclePhase,
+      nativeTint,
       inInterior,
       isCave,
       sunDir: this.lightingRig._sunDirVec,
       sunColor: this.lightingRig.sunLight.color,
       skyColor: inInterior
-        ? this.lightingRig.hemiLight.color
-        : this.lightingRig._skyUniforms.uSkyHorizon.value,
+        ? this.lightingRig._interiorBgColor
+        : this.lightingRig._nativeSkyColor,
       starFactor: this.lightingRig._skyUniforms.uStarFactor.value,
       visualStyle: this.settings.visualStyle,
       animatedWater: this.settings.animatedWater,
     };
     this.materialFactory?.update(clampedDt, lightingState, this.settings.season);
+    this.overworldSprites?.setTintColor(nativeTint);
+
+    // 5. Update authentic pixel-art overworld sprites (player + NPCs, camera-relative facing)
+    const charsRendered = this._updateCharacters(clampedDt, playerState, activeChunks, npcStates);
 
     // 6. Direct Crisp Fullscreen Render (bypasses N8AO/Bloom/TiltShift in default 'native' mode)
     this.renderer.info.reset();
-    if (this.settings.visualStyle === 'native') {
+    if (this.settings.visualStyle === 'native' || this.settings.visualStyle === 'classic') {
       this.renderer.render(this.scene, this.cameraRig.camera);
     } else {
       if (!this.postFX) {
