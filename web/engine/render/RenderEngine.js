@@ -22,6 +22,7 @@ import { GrassInstancer } from './GrassInstancer.js';
 import { CharacterSystem } from './CharacterSystem.js';
 
 const CAVE_NAME_REGEX = /(cave|cueva|cavern|tunnel|electrorroca|chargestone|wellspring|mistralton|twist|relic|abyssal|clay|seaside|reversal|victory|mine|ruin)/i;
+const MAX_GPU_UPLOAD_MS = 2.0;
 
 function srgbToLinear(c) {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
@@ -107,6 +108,8 @@ export class RenderEngine {
     // Caches & Resource Tracking
     this._chunkRecords = new Map();       // chunk.key -> { chunkId, group, buildingGroup, buildingSlots, entries, overlayMesh }
     this._buildingTemplates = new Map();  // tplKey -> { failed, refCount, entries }
+    this._initialBootComplete = false;
+    this._pendingUploadCount = 0;
 
     // Expressive 3D Character System (delegated to CharacterSystem.js)
     this.characterSystem = null;
@@ -133,6 +136,9 @@ export class RenderEngine {
       buildingsRendered: 0,
       characters3DRendered: 0,
       texturesLoaded: 0,
+      geometries: 0,
+      textures: 0,
+      pendingGpuUploads: 0,
       fps: 60,
     };
   }
@@ -275,11 +281,13 @@ export class RenderEngine {
   // -------------------------------------------------------------------------
 
   _buildGeometryFromBatch(batch) {
-    const positions = new Float32Array(batch.positions);
+    const positions = batch.positions instanceof Float32Array
+      ? batch.positions
+      : new Float32Array(batch.positions);
     const vertCount = positions.length / 3;
 
     const uvs = batch.uvs && batch.uvs.length === vertCount * 2
-      ? new Float32Array(batch.uvs)
+      ? (batch.uvs instanceof Float32Array ? batch.uvs : new Float32Array(batch.uvs))
       : new Float32Array(vertCount * 2);
 
     const linearColors = new Float32Array(positions.length);
@@ -298,13 +306,21 @@ export class RenderEngine {
     geometry.setAttribute('color', new THREE.BufferAttribute(linearColors, 3));
 
     const useUint32 = vertCount > 65535;
-    const indexAttr = useUint32
-      ? new THREE.Uint32BufferAttribute(new Uint32Array(batch.indices), 1)
-      : new THREE.Uint16BufferAttribute(new Uint16Array(batch.indices), 1);
+    let indexAttr;
+    if (useUint32) {
+      const idxArr = batch.indices instanceof Uint32Array ? batch.indices : new Uint32Array(batch.indices);
+      indexAttr = new THREE.Uint32BufferAttribute(idxArr, 1);
+    } else {
+      const idxArr = batch.indices instanceof Uint16Array ? batch.indices : new Uint16Array(batch.indices);
+      indexAttr = new THREE.Uint16BufferAttribute(idxArr, 1);
+    }
     geometry.setIndex(indexAttr);
 
     if (batch.normals && batch.normals.length === positions.length) {
-      geometry.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(batch.normals), 3));
+      const normals = batch.normals instanceof Float32Array
+        ? batch.normals
+        : new Float32Array(batch.normals);
+      geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     } else {
       geometry.computeVertexNormals();
     }
@@ -343,8 +359,9 @@ export class RenderEngine {
   // Chunk & Building Scene Reconciliation + Clean Disposal
   // -------------------------------------------------------------------------
 
-  _syncActiveChunks(activeChunks) {
+  _syncActiveChunks(activeChunks, playerState = null) {
     const activeKeys = new Set();
+    const pendingChunks = [];
 
     for (const chunk of activeChunks) {
       activeKeys.add(chunk.key);
@@ -358,28 +375,77 @@ export class RenderEngine {
       }
 
       if (!rec) {
-        rec = this._createChunkRecord(chunk);
-        this._chunkRecords.set(chunk.key, rec);
-        chunk.gpuDirty = false;
-      }
-
-      this._resolvePendingBuildingsForChunk(rec);
-
-      if (this.settings.showCollisionOverlay && !rec.overlayMesh) {
-        rec.overlayMesh = this._createCollisionOverlayMesh(chunk);
-        if (rec.overlayMesh) {
-          rec.overlayMesh.position.set(chunk.worldX, 0, chunk.worldZ);
-          this.overlayGroup.add(rec.overlayMesh);
-        }
+        pendingChunks.push(chunk);
       }
     }
 
-    // Dispose any chunks evicted from the active streaming window
+    // 1. Dispose any chunks evicted from the active streaming window immediately
     for (const [key, rec] of this._chunkRecords.entries()) {
       if (!activeKeys.has(key)) {
         this._disposeChunkRecord(rec);
         this._chunkRecords.delete(key);
       }
+    }
+
+    // 2. Time-sliced GPU upload budget (immediate on initial boot, 2.0 ms/frame during streaming)
+    const startMs = performance.now();
+    const isInitialBoot = !this._initialBootComplete;
+    const budgetMs = isInitialBoot ? Infinity : MAX_GPU_UPLOAD_MS;
+    let unitsProcessed = 0;
+
+    if (pendingChunks.length > 1 && playerState) {
+      const px = playerState.x || 0;
+      const pz = playerState.z || 0;
+      pendingChunks.sort((a, b) => {
+        const da = (a.worldX - px) * (a.worldX - px) + (a.worldZ - pz) * (a.worldZ - pz);
+        const db = (b.worldX - px) * (b.worldX - px) + (b.worldZ - pz) * (b.worldZ - pz);
+        return da - db;
+      });
+    }
+
+    let remainingChunks = pendingChunks.length;
+    for (const chunk of pendingChunks) {
+      if (unitsProcessed > 0 && performance.now() - startMs >= budgetMs) {
+        break;
+      }
+      const rec = this._createChunkRecord(chunk);
+      this._chunkRecords.set(chunk.key, rec);
+      chunk.gpuDirty = false;
+      unitsProcessed++;
+      remainingChunks--;
+    }
+
+    // 3. Resolve pending buildings and collision overlays within remaining frame budget
+    let remainingBuildings = 0;
+    for (const chunk of activeChunks) {
+      const rec = this._chunkRecords.get(chunk.key);
+      if (!rec) continue;
+
+      if (this.settings.showBuildings && !rec.allBuildingsPlaced) {
+        const built = this._resolvePendingBuildingsForChunk(rec, startMs, budgetMs, unitsProcessed);
+        unitsProcessed += built;
+        if (!rec.allBuildingsPlaced) {
+          for (const slot of rec.buildingSlots) {
+            if (!slot.placed) remainingBuildings++;
+          }
+        }
+      }
+
+      if (this.settings.showCollisionOverlay && !rec.overlayMesh) {
+        if (unitsProcessed === 0 || performance.now() - startMs < budgetMs) {
+          rec.overlayMesh = this._createCollisionOverlayMesh(chunk);
+          if (rec.overlayMesh) {
+            rec.overlayMesh.position.set(chunk.worldX, 0, chunk.worldZ);
+            this.overlayGroup.add(rec.overlayMesh);
+          }
+          unitsProcessed++;
+        }
+      }
+    }
+
+    this._pendingUploadCount = remainingChunks + remainingBuildings;
+    if (isInitialBoot && this._chunkRecords.size > 0 && remainingChunks === 0) {
+      this._initialBootComplete = true;
     }
   }
 
@@ -469,17 +535,28 @@ export class RenderEngine {
     return { key, template: rec };
   }
 
-  _resolvePendingBuildingsForChunk(rec) {
-    if (!this.settings.showBuildings || rec.allBuildingsPlaced) return;
+  _resolvePendingBuildingsForChunk(rec, startMs = 0, budgetMs = Infinity, priorUnits = 0) {
+    if (!this.settings.showBuildings || rec.allBuildingsPlaced) return 0;
 
     let allDone = true;
+    let unitsBuilt = 0;
     for (const slot of rec.buildingSlots) {
       if (slot.placed) continue;
+
+      const tplKey = `${slot.isInterior ? 1 : 0}:${slot.packId ?? 'auto'}:${slot.modelId}`;
+      const alreadyCached = this._buildingTemplates.has(tplKey);
+      if (!alreadyCached && (priorUnits + unitsBuilt) > 0 && performance.now() - startMs >= budgetMs) {
+        allDone = false;
+        break;
+      }
 
       const resolved = this._getOrBuildBuildingTemplate(slot.modelId, slot.isInterior, slot.packId);
       if (!resolved) {
         allDone = false;
         continue;
+      }
+      if (!alreadyCached) {
+        unitsBuilt++;
       }
 
       const { key, template } = resolved;
@@ -513,6 +590,7 @@ export class RenderEngine {
       slot.placed = true;
     }
     rec.allBuildingsPlaced = allDone;
+    return unitsBuilt;
   }
 
   _createCollisionOverlayMesh(chunk) {
@@ -569,14 +647,21 @@ export class RenderEngine {
     return mesh;
   }
 
+  disposeChunkGroup(rec) {
+    this._disposeChunkRecord(rec);
+  }
+
   _disposeChunkRecord(rec) {
+    if (!rec) return;
     this.grassInstancer?.removeChunk(rec.key);
     this.worldGroup.remove(rec.terrainGroup);
+    rec.terrainGroup?.clear();
     for (const entry of rec.entries) {
       entry.meshes.clear();
       entry.geometry?.dispose();
       this.materialFactory?.releaseBatchEntry(entry);
     }
+    rec.entries.length = 0;
 
     this.buildingsGroup.remove(rec.buildingGroup);
     for (const slot of rec.buildingSlots) {
@@ -592,10 +677,22 @@ export class RenderEngine {
         const tpl = this._buildingTemplates.get(slot.tplKey);
         if (tpl) {
           tpl.refCount = Math.max(0, tpl.refCount - 1);
-          if (tpl.refCount === 0 && this._buildingTemplates.size > 160) {
+          if (tpl.refCount === 0) {
             this._disposeBuildingTemplate(tpl);
             this._buildingTemplates.delete(slot.tplKey);
           }
+        }
+      }
+      slot.meshGroup = null;
+      slot.tplKey = null;
+    }
+    rec.buildingGroup?.clear();
+
+    // Prune failed template sentinels so the map never grows unbounded
+    if (this._buildingTemplates.size > 64) {
+      for (const [k, tpl] of this._buildingTemplates.entries()) {
+        if (tpl.failed && tpl.refCount === 0) {
+          this._buildingTemplates.delete(k);
         }
       }
     }
@@ -604,6 +701,7 @@ export class RenderEngine {
       this.overlayGroup.remove(rec.overlayMesh);
       rec.overlayMesh.geometry.dispose();
       rec.overlayMesh.material.dispose();
+      rec.overlayMesh = null;
     }
   }
 
@@ -739,8 +837,8 @@ export class RenderEngine {
     const inInterior = this._isInteriorActive(activeChunks);
     const isCave = this._isCaveActive(activeChunks);
 
-    // 1. Reconcile streamed world chunks, buildings & 3D instanced grass
-    this._syncActiveChunks(activeChunks);
+    // 1. Reconcile streamed world chunks, buildings & 3D instanced grass (time-sliced GPU uploads)
+    this._syncActiveChunks(activeChunks, playerState);
     this.buildingsGroup.visible = Boolean(this.settings.showBuildings);
     this.overlayGroup.visible = Boolean(this.settings.showCollisionOverlay);
 
@@ -802,6 +900,7 @@ export class RenderEngine {
     }
 
     const texturesLoaded = this.materialFactory ? this.materialFactory.getLoadedTextureCount() : 0;
+    const memInfo = this.renderer.info.memory || { geometries: 0, textures: 0 };
 
     this._stats = {
       drawCalls: this.renderer.info.render.calls,
@@ -810,6 +909,9 @@ export class RenderEngine {
       buildingsRendered,
       characters3DRendered: charsRendered,
       texturesLoaded,
+      geometries: memInfo.geometries || 0,
+      textures: memInfo.textures || 0,
+      pendingGpuUploads: this._pendingUploadCount,
       fps: this._currentFps,
     };
     return this._stats;

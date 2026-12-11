@@ -325,6 +325,9 @@ export class GrassInstancer {
     if (!mesh) return;
     this.group.remove(mesh);
     mesh.geometry.dispose();
+    if (typeof mesh.dispose === 'function') {
+      mesh.dispose();
+    }
     this._chunkMeshes.delete(chunkKey);
   }
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import array
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -10,6 +11,8 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import struct
+import sys
 import threading
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
@@ -171,6 +174,98 @@ def _parse_bool_param(qs: dict[str, list[str]], key: str, default: bool = False)
     return vals[0].strip().lower() in ("1", "true", "yes", "on")
 
 
+_PFM1_MAGIC = b"PFM1"
+_PFM1_VERSION = 1
+_IS_BIG_ENDIAN = sys.byteorder != "little"
+
+
+def _pack_f32(values: list[float] | None) -> bytes:
+    if not values:
+        return b""
+    arr = array.array("f", values)
+    if _IS_BIG_ENDIAN:
+        arr.byteswap()
+    return arr.tobytes()
+
+
+def _pack_indices(values: list[int] | None, vert_count: int) -> tuple[bytes, str]:
+    if not values:
+        return b"", "u16"
+    use_u32 = vert_count > 65535 or max(values) > 65535
+    if use_u32:
+        arr = array.array("I", values)
+        if _IS_BIG_ENDIAN:
+            arr.byteswap()
+        return arr.tobytes(), "u32"
+    arr = array.array("H", values)
+    if _IS_BIG_ENDIAN:
+        arr.byteswap()
+    return arr.tobytes(), "u16"
+
+
+def serialize_mesh3d_pfm1(mesh_data: dict[str, Any]) -> bytes:
+    """Serialize a mesh3d dict into a 4-byte-aligned PFM1 binary packet."""
+    blob_parts: list[bytes] = []
+    blob_offset = 0
+
+    def _append_aligned(raw: bytes) -> int:
+        nonlocal blob_offset
+        off = blob_offset
+        blob_parts.append(raw)
+        blob_offset += len(raw)
+        pad = (-blob_offset) & 3
+        if pad:
+            blob_parts.append(b"\x00" * pad)
+            blob_offset += pad
+        return off
+
+    meta_batches: list[dict[str, Any]] = []
+    for batch in mesh_data.get("batches") or []:
+        positions = batch.get("positions") or []
+        normals = batch.get("normals") or []
+        uvs = batch.get("uvs") or []
+        colors = batch.get("colors") or []
+        indices = batch.get("indices") or []
+        vert_count = batch.get("vertex_count") or (len(positions) // 3)
+
+        buffers: dict[str, dict[str, Any]] = {}
+        if positions:
+            raw = _pack_f32(positions)
+            buffers["positions"] = {"offset": _append_aligned(raw), "count": len(positions), "type": "f32"}
+        if normals:
+            raw = _pack_f32(normals)
+            buffers["normals"] = {"offset": _append_aligned(raw), "count": len(normals), "type": "f32"}
+        if uvs:
+            raw = _pack_f32(uvs)
+            buffers["uvs"] = {"offset": _append_aligned(raw), "count": len(uvs), "type": "f32"}
+        if colors:
+            raw = _pack_f32(colors)
+            buffers["colors"] = {"offset": _append_aligned(raw), "count": len(colors), "type": "f32"}
+        if indices:
+            raw, idx_type = _pack_indices(indices, vert_count)
+            buffers["indices"] = {"offset": _append_aligned(raw), "count": len(indices), "type": idx_type}
+
+        b_meta = {
+            k: v
+            for k, v in batch.items()
+            if k not in ("positions", "normals", "uvs", "colors", "indices")
+        }
+        b_meta["buffers"] = buffers
+        meta_batches.append(b_meta)
+
+    meta = {k: v for k, v in mesh_data.items() if k != "batches"}
+    meta["batches"] = meta_batches
+
+    meta_bytes = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    meta_pad = (-len(meta_bytes)) & 3
+    if meta_pad:
+        meta_bytes += b" " * meta_pad
+
+    blob_bytes = b"".join(blob_parts)
+    header = struct.pack("<4sIII", _PFM1_MAGIC, _PFM1_VERSION, len(meta_bytes), len(blob_bytes))
+    return header + meta_bytes + blob_bytes
+
+
 class RunnerBackend:
     """Thread-safe, read-only NDS ROM backend with in-memory JSON and PNG caches."""
 
@@ -324,6 +419,22 @@ class RunnerBackend:
     def get_chunk_mesh3d_etag(self, chunk_id: int, texture_id: int | None = None) -> str:
         return self.cache.make_etag("mesh_chunk", f"c_{chunk_id}_t{texture_id}")
 
+    def get_chunk_mesh3d_bin_bytes(self, chunk_id: int, texture_id: int | None = None) -> bytes:
+        key = f"c_{chunk_id}_t{texture_id}"
+        cached = self.cache.get_bytes("mesh3d_bin", key)
+        if cached is not None:
+            return cached
+        with self.lock:
+            cached = self.cache.get_bytes("mesh3d_bin", key)
+            if cached is None:
+                data = self.maps.get_chunk_mesh3d(chunk_id, texture_id=texture_id)
+                cached = serialize_mesh3d_pfm1(data)
+                self.cache.put_bytes("mesh3d_bin", key, cached)
+            return cached
+
+    def get_chunk_mesh3d_bin_etag(self, chunk_id: int, texture_id: int | None = None) -> str:
+        return self.cache.make_etag("mesh3d_bin", f"c_{chunk_id}_t{texture_id}")
+
     def get_building_mesh3d_bytes(
         self,
         model_id: int,
@@ -359,6 +470,43 @@ class RunnerBackend:
         eff_hint = bool(foliage_hint) if foliage_hint is not None else (model_id in self.maps._foliage_candidate_models)
         return self.cache.make_etag(
             "mesh_bld", f"b_{model_id}_i{int(bool(is_interior))}_p{pack_id}_f{int(eff_hint)}"
+        )
+
+    def get_building_mesh3d_bin_bytes(
+        self,
+        model_id: int,
+        is_interior: bool = False,
+        pack_id: int | None = None,
+        foliage_hint: bool | None = None,
+    ) -> bytes:
+        eff_hint = bool(foliage_hint) if foliage_hint is not None else (model_id in self.maps._foliage_candidate_models)
+        key = f"b_{model_id}_i{int(bool(is_interior))}_p{pack_id}_f{int(eff_hint)}"
+        cached = self.cache.get_bytes("mesh3d_bin", key)
+        if cached is not None:
+            return cached
+        with self.lock:
+            cached = self.cache.get_bytes("mesh3d_bin", key)
+            if cached is None:
+                data = self.buildings.get_building_mesh3d(
+                    model_id,
+                    is_interior=is_interior,
+                    pack_id=pack_id,
+                    foliage_hint=eff_hint,
+                )
+                cached = serialize_mesh3d_pfm1(data)
+                self.cache.put_bytes("mesh3d_bin", key, cached)
+            return cached
+
+    def get_building_mesh3d_bin_etag(
+        self,
+        model_id: int,
+        is_interior: bool = False,
+        pack_id: int | None = None,
+        foliage_hint: bool | None = None,
+    ) -> str:
+        eff_hint = bool(foliage_hint) if foliage_hint is not None else (model_id in self.maps._foliage_candidate_models)
+        return self.cache.make_etag(
+            "mesh3d_bin", f"b_{model_id}_i{int(bool(is_interior))}_p{pack_id}_f{int(eff_hint)}"
         )
 
     @staticmethod
@@ -673,11 +821,18 @@ def _make_handler(backend: RunnerBackend):
                 if m:
                     chunk_id = int(m.group(1))
                     tex_id = _parse_int_param(qs, "texture_id")
-                    body = backend.get_chunk_mesh3d_bytes(chunk_id, texture_id=tex_id)
-                    etag = backend.get_chunk_mesh3d_etag(chunk_id, texture_id=tex_id)
+                    fmt = (qs.get("format") or [""])[0].strip().lower()
+                    if fmt == "bin":
+                        body = backend.get_chunk_mesh3d_bin_bytes(chunk_id, texture_id=tex_id)
+                        etag = backend.get_chunk_mesh3d_bin_etag(chunk_id, texture_id=tex_id)
+                        content_type = "application/octet-stream"
+                    else:
+                        body = backend.get_chunk_mesh3d_bytes(chunk_id, texture_id=tex_id)
+                        etag = backend.get_chunk_mesh3d_etag(chunk_id, texture_id=tex_id)
+                        content_type = "application/json; charset=utf-8"
                     self._send_bytes(
                         body,
-                        "application/json; charset=utf-8",
+                        content_type,
                         cache_control="public, max-age=31536000, immutable",
                         etag=etag,
                     )
@@ -689,15 +844,26 @@ def _make_handler(backend: RunnerBackend):
                     pack_id = _parse_int_param(qs, "pack")
                     is_int = _parse_bool_param(qs, "interior", default=False)
                     fol_param = _parse_bool_param(qs, "foliage", default=False) if "foliage" in qs else None
-                    body = backend.get_building_mesh3d_bytes(
-                        model_id, is_interior=is_int, pack_id=pack_id, foliage_hint=fol_param
-                    )
-                    etag = backend.get_building_mesh3d_etag(
-                        model_id, is_interior=is_int, pack_id=pack_id, foliage_hint=fol_param
-                    )
+                    fmt = (qs.get("format") or [""])[0].strip().lower()
+                    if fmt == "bin":
+                        body = backend.get_building_mesh3d_bin_bytes(
+                            model_id, is_interior=is_int, pack_id=pack_id, foliage_hint=fol_param
+                        )
+                        etag = backend.get_building_mesh3d_bin_etag(
+                            model_id, is_interior=is_int, pack_id=pack_id, foliage_hint=fol_param
+                        )
+                        content_type = "application/octet-stream"
+                    else:
+                        body = backend.get_building_mesh3d_bytes(
+                            model_id, is_interior=is_int, pack_id=pack_id, foliage_hint=fol_param
+                        )
+                        etag = backend.get_building_mesh3d_etag(
+                            model_id, is_interior=is_int, pack_id=pack_id, foliage_hint=fol_param
+                        )
+                        content_type = "application/json; charset=utf-8"
                     self._send_bytes(
                         body,
-                        "application/json; charset=utf-8",
+                        content_type,
                         cache_control="public, max-age=31536000, immutable",
                         etag=etag,
                     )

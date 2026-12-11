@@ -1,14 +1,14 @@
 /* ==========================================================================
-   PokéForge Runner — Desktop Fullscreen Shell & Apple Liquid Glass UI
+   PokéForge Runner — Desktop Fullscreen Shell & Cozy Diorama UI
    Desktop browser only (100vw x 100vh), zero external CDNs, lightweight CSS.
-   backdrop-filter: blur(12px) strictly limited to 4 floating surfaces.
+   Zero GPU blur filters over live WebGL2 canvas for constant 60 FPS.
    ========================================================================== */
 
 :root {
   --bg-canvas: #0b101b;
-  --glass-bg: rgba(15, 21, 34, 0.72);
-  --glass-bg-elevated: rgba(18, 25, 40, 0.82);
-  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass-bg: rgba(18, 24, 38, 0.90);
+  --glass-bg-elevated: rgba(18, 24, 38, 0.94);
+  --glass-border: rgba(255, 255, 255, 0.16);
   --glass-border-strong: rgba(255, 255, 255, 0.24);
   --glass-highlight: rgba(255, 255, 255, 0.06);
   --text-primary: #f3f6fc;
@@ -171,7 +171,7 @@ body {
 }
 
 /* ==========================================================================
-   Floating Liquid Glass Surfaces (Exactly 4 surfaces use backdrop-filter)
+   Floating Cozy Diorama Surfaces (Zero GPU blur over live WebGL2 canvas)
    1. #hud-zone
    2. #hud-status
    3. #hud-controls
@@ -179,8 +179,6 @@ body {
    ========================================================================== */
 .glass-surface {
   background: var(--glass-bg);
-  backdrop-filter: blur(12px) saturate(160%);
-  -webkit-backdrop-filter: blur(12px) saturate(160%);
   border: 1px solid var(--glass-border);
   box-shadow: var(--shadow-floating);
 }
@@ -1586,7 +1584,7 @@ kbd {
 }
 
 /* ==========================================================================
-   Cozy Bottom NPC Dialogue Box (Zero backdrop-filter, explicit transitions)
+   Cozy Bottom NPC Dialogue Box (Opaque warm surface, explicit transitions)
    ========================================================================== */
 #npc-dialogue-box {
   position: fixed;

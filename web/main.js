@@ -109,6 +109,14 @@ class RunnerApp {
     this._lastFrameTime = 0;
     this._accumulator = 0;
     this._rafId = 0;
+    this._lastHudUpdateMs = 0;
+    this._hudTextCache = {
+      zoneName: '',
+      zoneBadge: '',
+      coords: '',
+      chunk: '',
+      fps: '',
+    };
 
     window.addEventListener('error', (e) => {
       this.errors.push(e.message || String(e));
@@ -618,25 +626,23 @@ class RunnerApp {
     this.showToast('De vuelta en Teselia');
   }
 
+  _setHudText(el, key, value) {
+    if (!el || this._hudTextCache[key] === value) return;
+    this._hudTextCache[key] = value;
+    el.textContent = value;
+  }
+
   _refreshZoneHud() {
     if (!this.physics || !this.streamer) return;
     const st = this.physics.getState();
     const zoneInfo = this.streamer.getCurrentZoneInfo(st.x, st.z);
 
-    if (this.elZoneName) {
-      this.elZoneName.textContent = zoneInfo?.locationName || 'Teselia';
-    }
-    if (this.elZoneBadge) {
-      const matId = zoneInfo?.matrixId ?? this.streamer.getActiveMatrixId() ?? 0;
-      this.elZoneBadge.textContent = matId === 0 ? 'Teselia' : `Interior M${matId}`;
-    }
-    if (this.elCoords) {
-      this.elCoords.textContent = `X: ${st.tileX}, Y: ${st.tileY}`;
-    }
-    if (this.elChunk) {
-      const cid = zoneInfo?.chunkId;
-      this.elChunk.textContent = cid !== null && cid !== undefined ? `Chunk #${cid}` : 'Chunk --';
-    }
+    this._setHudText(this.elZoneName, 'zoneName', zoneInfo?.locationName || 'Teselia');
+    const matId = zoneInfo?.matrixId ?? this.streamer.getActiveMatrixId() ?? 0;
+    this._setHudText(this.elZoneBadge, 'zoneBadge', matId === 0 ? 'Teselia' : `Interior M${matId}`);
+    this._setHudText(this.elCoords, 'coords', `X: ${st.tileX}, Y: ${st.tileY}`);
+    const cid = zoneInfo?.chunkId;
+    this._setHudText(this.elChunk, 'chunk', cid !== null && cid !== undefined ? `Chunk #${cid}` : 'Chunk --');
 
     this.ui?.updatePlayerState(st, zoneInfo);
   }
@@ -676,28 +682,30 @@ class RunnerApp {
       this.renderer.render(Math.max(0.001, clampedDt), playerState, npcStates);
     }
 
-    // Update live coordinates & UI
-    if (playerState) {
-      if (this.elCoords) {
-        this.elCoords.textContent = `X: ${playerState.tileX}, Y: ${playerState.tileY}`;
-      }
-      const zoneInfo = this.streamer?.getCurrentZoneInfo(playerState.x, playerState.z);
-      if (zoneInfo && zoneInfo.chunkId !== this.lastHudChunkId) {
-        this.lastHudChunkId = zoneInfo.chunkId;
-        this._refreshZoneHud();
-      } else if (this.ui?.isOpen && this.ui.activeTab === 'map') {
-        this.ui.updatePlayerState(playerState, zoneInfo);
-      }
-    }
-
-    // FPS counter
+    // Accumulate FPS every frame, flush DOM updates at max 10 Hz (100 ms interval)
     this._fpsFrames++;
     this._fpsAccum += Math.min(rawDt, 0.25);
-    if (this._fpsAccum >= 0.4) {
-      const fps = Math.round(this._fpsFrames / this._fpsAccum);
-      if (this.elFps) this.elFps.textContent = `${fps} FPS`;
-      this._fpsFrames = 0;
-      this._fpsAccum = 0;
+
+    if (now - this._lastHudUpdateMs >= 100) {
+      this._lastHudUpdateMs = now;
+
+      if (playerState) {
+        this._setHudText(this.elCoords, 'coords', `X: ${playerState.tileX}, Y: ${playerState.tileY}`);
+        const zoneInfo = this.streamer?.getCurrentZoneInfo(playerState.x, playerState.z);
+        if (zoneInfo && zoneInfo.chunkId !== this.lastHudChunkId) {
+          this.lastHudChunkId = zoneInfo.chunkId;
+          this._refreshZoneHud();
+        } else if (this.ui?.isOpen && this.ui.activeTab === 'map') {
+          this.ui.updatePlayerState(playerState, zoneInfo);
+        }
+      }
+
+      if (this._fpsAccum >= 0.4) {
+        const fps = Math.round(this._fpsFrames / this._fpsAccum);
+        this._setHudText(this.elFps, 'fps', `${fps} FPS`);
+        this._fpsFrames = 0;
+        this._fpsAccum = 0;
+      }
     }
   }
 

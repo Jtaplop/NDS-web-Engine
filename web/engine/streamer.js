@@ -12,6 +12,8 @@ export const CHUNK_SIZE = 512.0;
 export const HALF_CHUNK = 256.0;
 export const TILE_SIZE = 16.0;
 export const GRID_SIZE = 32;
+export const MAX_CACHED_CHUNKS = 18;
+export const MAX_CACHED_BUILDINGS = 48;
 
 class LRUCache {
   constructor(maxSize) {
@@ -65,10 +67,17 @@ export class WorldStreamer {
     this.zonesByHeader = new Map(); // header_id -> zone
     this.chunkToMatrix0Cell = new Map(); // chunk_id -> { x, y, cell }
 
-    // LRU caches for parsed API payloads
-    this.chunkDataCache = new LRUCache(options.maxChunkCache || 48);
-    this.chunkMeshCache = new LRUCache(options.maxChunkCache || 48);
-    this.buildingMeshCache = new LRUCache(options.maxBuildingCache || 160);
+    // Strict LRU caches for parsed API payloads (prevents unbounded RAM growth across fast-travels)
+    this.chunkDataCache = new LRUCache(options.maxChunkCache || MAX_CACHED_CHUNKS);
+    this.chunkMeshCache = new LRUCache(options.maxChunkCache || MAX_CACHED_CHUNKS);
+    this.buildingMeshCache = new LRUCache(options.maxBuildingCache || MAX_CACHED_BUILDINGS);
+
+    // Off-main-thread PFM1 binary mesh worker + transferable request map
+    this._meshWorker = null;
+    this._workerFailed = false;
+    this._workerReqId = 1;
+    this._workerPending = new Map();
+    this._initMeshWorker();
 
     // In-flight deduplication
     this._pendingChunks = new Map();
@@ -80,6 +89,91 @@ export class WorldStreamer {
     this._focusMx = null;
     this._focusMy = null;
     this._focusRadius = 1; // 3x3 window around player
+  }
+
+  _initMeshWorker() {
+    if (typeof Worker === 'undefined') {
+      this._workerFailed = true;
+      return;
+    }
+    try {
+      const workerUrl = new URL('./mesh_worker.js', import.meta.url);
+      const worker = new Worker(workerUrl);
+      worker.onmessage = (event) => {
+        const msg = event.data;
+        if (!msg || msg.id === undefined) return;
+        const pending = this._workerPending.get(msg.id);
+        if (!pending) return;
+        this._workerPending.delete(msg.id);
+        if (msg.ok) {
+          pending.resolve(msg.mesh);
+        } else {
+          const err = new Error(msg.error || 'Worker mesh fetch failed');
+          err.status = msg.status || 0;
+          pending.reject(err);
+        }
+      };
+      worker.onerror = () => {
+        this._workerFailed = true;
+        try {
+          worker.terminate();
+        } catch {
+          // ignore
+        }
+        if (this._meshWorker === worker) {
+          this._meshWorker = null;
+        }
+        for (const [, pending] of this._workerPending.entries()) {
+          const err = new Error('Mesh worker crashed');
+          err.status = 0;
+          pending.reject(err);
+        }
+        this._workerPending.clear();
+      };
+      this._meshWorker = worker;
+    } catch {
+      this._workerFailed = true;
+      this._meshWorker = null;
+    }
+  }
+
+  async _fetchMeshBinaryOrJson(binUrl, jsonUrl) {
+    if (this._meshWorker && !this._workerFailed) {
+      try {
+        const id = this._workerReqId++;
+        const mesh = await new Promise((resolve, reject) => {
+          this._workerPending.set(id, { resolve, reject });
+          this._meshWorker.postMessage({ id, url: binUrl });
+        });
+        return mesh;
+      } catch (err) {
+        // Real HTTP 404/4xx from server means the asset does not exist; do not retry JSON.
+        if (err && err.status >= 400 && err.status < 500) {
+          throw err;
+        }
+        // Otherwise gracefully fall back to JSON fetch on main thread.
+      }
+    }
+
+    const res = await fetch(jsonUrl);
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status} for ${jsonUrl}`);
+      err.status = res.status;
+      throw err;
+    }
+    return res.json();
+  }
+
+  dispose() {
+    if (this._meshWorker) {
+      try {
+        this._meshWorker.terminate();
+      } catch {
+        // ignore
+      }
+      this._meshWorker = null;
+    }
+    this._workerPending.clear();
   }
 
   async init(worldData = null) {
@@ -278,7 +372,18 @@ export class WorldStreamer {
    * Find a safe walkable tile inside a loaded (or cached) chunk for spawning or fast travel.
    */
   async findWalkableTile(chunkId) {
-    let data = this.chunkDataCache.get(chunkId);
+    let data = null;
+    const active = this.getChunkById(chunkId);
+    if (active && active.data) {
+      data = active.data;
+    } else {
+      for (const cached of this.chunkDataCache.map.values()) {
+        if (cached && cached.chunk_id === chunkId) {
+          data = cached;
+          break;
+        }
+      }
+    }
     if (!data) {
       try {
         data = await this._fetchChunkData(chunkId);
@@ -585,7 +690,6 @@ export class WorldStreamer {
         if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
         const json = await res.json();
         this.chunkDataCache.set(cacheKey, json);
-        this.chunkDataCache.set(chunkId, json);
         return json;
       })
       .finally(() => {
@@ -607,18 +711,20 @@ export class WorldStreamer {
       return this._pendingChunks.get(inflightKey);
     }
 
-    const url =
+    const jsonUrl =
       textureId != null
         ? `/api/chunk/${chunkId}/mesh3d?texture_id=${encodeURIComponent(textureId)}`
         : `/api/chunk/${chunkId}/mesh3d`;
+    const binUrl =
+      textureId != null
+        ? `/api/chunk/${chunkId}/mesh3d?texture_id=${encodeURIComponent(textureId)}&format=bin`
+        : `/api/chunk/${chunkId}/mesh3d?format=bin`;
 
     this._pendingCount++;
-    const promise = fetch(url)
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-        const json = await res.json();
-        this.chunkMeshCache.set(cacheKey, json);
-        return json;
+    const promise = this._fetchMeshBinaryOrJson(binUrl, jsonUrl)
+      .then((mesh) => {
+        this.chunkMeshCache.set(cacheKey, mesh);
+        return mesh;
       })
       .finally(() => {
         this._pendingChunks.delete(inflightKey);
@@ -673,27 +779,23 @@ export class WorldStreamer {
     if (packId !== null && packId !== undefined) {
       params.push(`pack=${encodeURIComponent(packId)}`);
     }
-    const url = `/api/building/${modelId}/mesh3d?${params.join('&')}`;
+    const qs = params.join('&');
+    const jsonUrl = `/api/building/${modelId}/mesh3d?${qs}`;
+    const binUrl = `/api/building/${modelId}/mesh3d?${qs}&format=bin`;
     this._pendingCount++;
 
-    const promise = fetch(url)
-      .then(async (res) => {
-        if (!res.ok) {
+    const promise = this._fetchMeshBinaryOrJson(binUrl, jsonUrl)
+      .then((mesh) => {
+        if (!mesh || !Array.isArray(mesh.batches) || mesh.batches.length === 0) {
           const sentinel = { failed: true, model_id: modelId, pack_id: packId, is_interior: isInterior };
           this.buildingMeshCache.set(key, sentinel);
           return sentinel;
         }
-        const json = await res.json();
-        if (!json || !Array.isArray(json.batches) || json.batches.length === 0) {
-          const sentinel = { failed: true, model_id: modelId, pack_id: packId, is_interior: isInterior };
-          this.buildingMeshCache.set(key, sentinel);
-          return sentinel;
-        }
-        this.buildingMeshCache.set(key, json);
+        this.buildingMeshCache.set(key, mesh);
         if (this.onBuildingLoaded) {
-          this.onBuildingLoaded(modelId, isInterior, json);
+          this.onBuildingLoaded(modelId, isInterior, mesh);
         }
-        return json;
+        return mesh;
       })
       .catch(() => {
         const sentinel = { failed: true, model_id: modelId, pack_id: packId, is_interior: isInterior };
@@ -713,7 +815,11 @@ export class WorldStreamer {
     return {
       activeChunks: this.activeChunks.size,
       cachedChunks: this.chunkMeshCache.size,
+      cachedChunkData: this.chunkDataCache.size,
       cachedBuildings: this.buildingMeshCache.size,
+      maxCachedChunks: this.chunkMeshCache.maxSize,
+      maxCachedBuildings: this.buildingMeshCache.maxSize,
+      workerEnabled: Boolean(this._meshWorker && !this._workerFailed),
       pendingRequests: this._pendingCount,
       matrixId: this.activeMatrixId,
     };

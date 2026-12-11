@@ -602,16 +602,25 @@ export class SecondScreenUI {
   }
 
   updatePlayerState(playerState, zoneInfo) {
+    let posChanged = false;
     if (playerState) {
+      const nextMatrixId = zoneInfo?.matrixId ?? playerState.matrixId ?? this.playerState.matrixId;
+      posChanged =
+        this.playerState.mx !== playerState.mx ||
+        this.playerState.my !== playerState.my ||
+        this.playerState.tileX !== playerState.tileX ||
+        this.playerState.tileY !== playerState.tileY ||
+        this.playerState.matrixId !== nextMatrixId;
       this.playerState = {
         ...this.playerState,
         ...playerState,
-        matrixId: zoneInfo?.matrixId ?? playerState.matrixId ?? this.playerState.matrixId,
+        matrixId: nextMatrixId,
       };
     }
 
+    let zoneChanged = false;
     if (zoneInfo) {
-      const changed =
+      zoneChanged =
         !this.currentZoneInfo ||
         this.currentZoneInfo.chunkId !== zoneInfo.chunkId ||
         this.currentZoneInfo.matrixId !== zoneInfo.matrixId ||
@@ -622,12 +631,12 @@ export class SecondScreenUI {
       const inInterior = (zoneInfo.matrixId ?? 0) !== 0;
       this.elReturnOverworld?.classList.toggle('hidden', !inInterior);
 
-      if (changed) {
+      if (zoneChanged) {
         this._renderZoneTab(zoneInfo);
       }
     }
 
-    if (this.isOpen && this.activeTab === 'map') {
+    if (this.isOpen && this.activeTab === 'map' && (posChanged || zoneChanged)) {
       this.drawWorldMap();
     }
   }

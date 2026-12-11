@@ -281,7 +281,7 @@ export class MaterialFactory {
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
-        if (!this._textureCache.has(key)) return;
+        if (this._textureCache.get(key) !== record) return;
         const alphaMode = role === 'diffuse' ? this._classifyImageAlpha(img) : 'cutout';
         const texture = new THREE.Texture(img);
         texture.colorSpace = role === 'normal' ? THREE.NoColorSpace : THREE.SRGBColorSpace;
@@ -305,7 +305,7 @@ export class MaterialFactory {
         record.waitingEntries.clear();
       };
       img.onerror = () => {
-        if (allowFallback && fallbackUrl && fallbackUrl !== srcUrl && this._textureCache.has(key)) {
+        if (allowFallback && fallbackUrl && fallbackUrl !== srcUrl && this._textureCache.get(key) === record) {
           loadImg(fallbackUrl, false);
         } else {
           record.waitingEntries.clear();
