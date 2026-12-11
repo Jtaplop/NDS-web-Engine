@@ -5,3 +5,6 @@ __pycache__/
 Thumbs.db
 *.log
 demos/
+node_modules/
+.cache/
+package-lock.json

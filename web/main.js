@@ -6,6 +6,7 @@
 import { WorldStreamer } from './engine/streamer.js';
 import { OverworldPhysics } from './engine/physics.js';
 import { HD3DRenderer } from './engine/renderer3d.js';
+import { RenderEngine } from './engine/render/RenderEngine.js';
 import { SecondScreenUI } from './ui/second_screen.js';
 import { BattleUI } from './ui/battle.js';
 
@@ -142,8 +143,16 @@ class RunnerApp {
       });
       await this.streamer.init(worldData);
 
-      this._setBootStatus('Inicializando motor 3D WebGL2 HD...');
-      this.renderer = new HD3DRenderer(this.canvas, this.streamer);
+      const urlParams = new URLSearchParams(window.location.search);
+      const useLegacyEngine = urlParams.get('engine') === 'legacy';
+      this._setBootStatus(
+        useLegacyEngine
+          ? 'Inicializando motor 3D WebGL2 HD (Legacy)...'
+          : 'Inicializando motor HDR Diorama (Three.js)...'
+      );
+      this.renderer = useLegacyEngine
+        ? new HD3DRenderer(this.canvas, this.streamer)
+        : new RenderEngine(this.canvas, this.streamer);
       this.renderer.init();
       this.renderer.attachCameraControls(this.canvas);
 

@@ -1,0 +1,15 @@
+{
+  "name": "pokeforge-runner-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build:vendor": "esbuild web/vendor/entry.js --bundle --format=esm --minify --outfile=web/vendor/three-diorama.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12",
+    "n8ao": "^1.10.3",
+    "postprocessing": "^6.39.6",
+    "three": "^0.174.0"
+  }
+}
