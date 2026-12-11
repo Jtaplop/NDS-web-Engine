@@ -15,6 +15,9 @@ from .narc import NARCArchive
 from .nds_rom import NDSRom
 from .profiles import BW1_PROFILE, RomProfile
 
+# Arriving at a warp faces away from the direction used to enter it.
+_WARP_ARRIVAL_FACING = {1: "north", 2: "south", 3: "west", 4: "east"}
+
 _CMD_TAG_RE = re.compile(r"\{CMD:([0-9A-Fa-f]{4})(?::[^}]*)?\}")
 _ANY_TAG_RE = re.compile(r"\{(?:CMD|U):[^}]*\}")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -605,6 +608,7 @@ class EventsStore:
             item["dest_local_x"] = dest_lx
             item["dest_local_y"] = dest_ly
             item["dest_contact_direction"] = dest_contact_dir
+            item["dest_facing"] = _WARP_ARRIVAL_FACING.get(dest_contact_dir)
             resolved_warps.append(item)
 
         result = {

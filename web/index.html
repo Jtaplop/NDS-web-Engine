@@ -11,7 +11,7 @@
   <!-- Fullscreen 3D WebGL2 Canvas -->
   <canvas id="game-canvas" aria-label="Mundo 3D Pokémon Teselia"></canvas>
 
-  <!-- Warp / Fast-Travel Fade Curtain -->
+  <!-- Warp Fade Curtain -->
   <div id="warp-fade" aria-hidden="true"></div>
 
   <!-- Wild Encounter Flash Curtain -->
@@ -42,7 +42,6 @@
         <div class="hud-loc-row">
           <span id="hud-zone-name">Pueblo Arcilla</span>
           <span id="hud-zone-scope">Exterior</span>
-          <span id="hud-noclip-tag" class="noclip-tag hidden">NOCLIP</span>
         </div>
         <div class="hud-meta-row">
           <svg class="icon icon-xs hud-meta-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -125,12 +124,6 @@
           <span class="pm-money-label">DINERO</span>
           <span id="pm-money" class="pm-money-val mono">$3000</span>
         </div>
-        <button type="button" id="btn-pm-settings" class="pm-icon-btn" title="Ajustes">
-          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3"></circle>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path>
-          </svg>
-        </button>
         <button type="button" id="btn-close-ds" class="pm-back-esc-btn" aria-label="Cerrar menú">
           <span>Atrás</span>
           <kbd>Esc</kbd>
@@ -152,12 +145,10 @@
 
     <!-- Body Panels -->
     <div class="pm-body">
-      <!-- HOME: PokeMMO 3-Column Categorized Menu -->
+      <!-- Main menu -->
       <section class="ds-panel active" id="panel-home" data-panel="home">
         <div class="pm-home-grid">
-          <!-- Column 1: TÚ -->
           <div class="pm-col">
-            <div class="pm-col-title">TÚ</div>
             <button type="button" class="pm-menu-item" data-open-view="team">
               <span class="pm-item-icon">
                 <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -169,7 +160,7 @@
               </span>
               <span class="pm-item-text">
                 <span class="pm-item-name">Equipo</span>
-                <span class="pm-item-sub" id="pm-home-team-sub">1 / 6 Pokémon</span>
+                <span class="pm-item-sub" id="pm-home-team-sub">0 / 6 Pokémon</span>
               </span>
               <kbd class="pm-item-key">1</kbd>
             </button>
@@ -212,15 +203,13 @@
               </span>
               <span class="pm-item-text">
                 <span class="pm-item-name">Pokédex</span>
-                <span class="pm-item-sub" id="pm-home-dex-sub">1 atrapado</span>
+                <span class="pm-item-sub" id="pm-home-dex-sub">0 atrapados</span>
               </span>
               <kbd class="pm-item-key">4</kbd>
             </button>
           </div>
 
-          <!-- Column 2: MUNDO -->
           <div class="pm-col">
-            <div class="pm-col-title">MUNDO</div>
             <button type="button" class="pm-menu-item" data-open-view="map">
               <span class="pm-item-icon">
                 <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -231,45 +220,9 @@
               </span>
               <span class="pm-item-text">
                 <span class="pm-item-name">Mapa</span>
-                <span class="pm-item-sub">Teselia y Viaje Rápido</span>
+                <span class="pm-item-sub">Teselia</span>
               </span>
               <kbd class="pm-item-key">M</kbd>
-            </button>
-
-            <button type="button" class="pm-menu-item" data-open-view="zone">
-              <span class="pm-item-icon">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M13 4h3a2 2 0 0 1 2 2v14"></path>
-                  <path d="M2 20h3"></path>
-                  <path d="M13 20h9"></path>
-                  <path d="M10 12v.01"></path>
-                  <path d="M13 4.562v16.157a1 1 0 0 1-1.242.97L5 20V5.562a2 2 0 0 1 1.515-1.94l4-1A2 2 0 0 1 13 4.561Z"></path>
-                </svg>
-              </span>
-              <span class="pm-item-text">
-                <span class="pm-item-name">Zonas y Warps</span>
-                <span class="pm-item-sub">Puertas y NPCs locales</span>
-              </span>
-              <kbd class="pm-item-key">5</kbd>
-            </button>
-          </div>
-
-          <!-- Column 3: SISTEMA -->
-          <div class="pm-col">
-            <div class="pm-col-title">SISTEMA</div>
-            <button type="button" class="pm-menu-item" data-open-view="help">
-              <span class="pm-item-icon">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="10"></circle>
-                  <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
-                  <path d="M12 17h.01"></path>
-                </svg>
-              </span>
-              <span class="pm-item-text">
-                <span class="pm-item-name">Ayuda</span>
-                <span class="pm-item-sub">Controles y atajos</span>
-              </span>
-              <kbd class="pm-item-key">H</kbd>
             </button>
 
             <button type="button" class="pm-menu-item" data-open-view="graphics">
@@ -292,6 +245,21 @@
               </span>
               <kbd class="pm-item-key">6</kbd>
             </button>
+
+            <button type="button" class="pm-menu-item" data-open-view="help">
+              <span class="pm-item-icon">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+                  <path d="M12 17h.01"></path>
+                </svg>
+              </span>
+              <span class="pm-item-text">
+                <span class="pm-item-name">Ayuda</span>
+                <span class="pm-item-sub">Controles y atajos</span>
+              </span>
+              <kbd class="pm-item-key">H</kbd>
+            </button>
           </div>
         </div>
 
@@ -302,9 +270,6 @@
             <span id="pm-objective-text" class="pm-objective-text">Elige tu Pokémon inicial en Pueblo Arcilla.</span>
           </div>
           <div class="pm-footer-actions">
-            <button type="button" id="btn-pm-choose-starter" class="pm-btn-accent hidden">
-              <span>Elegir Inicial</span>
-            </button>
             <button type="button" id="btn-pm-save" class="pm-btn-primary">
               <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"></path>
@@ -359,73 +324,13 @@
 
       <!-- SUBVIEW: MAPA DE TESELIA -->
       <section class="ds-panel" id="panel-map" data-panel="map">
-        <div class="map-layout">
-          <div class="map-canvas-wrap">
-            <canvas id="world-map-canvas" width="464" height="432"></canvas>
-            <div id="map-tooltip" class="hidden"></div>
-            <div class="map-legend">
-              <span class="legend-dot player"></span><span>Jugador</span>
-              <span class="legend-dot town"></span><span>Ciudad / Pueblo</span>
-              <span class="legend-dot route"></span><span>Ruta</span>
-              <span class="legend-hint">Clic en una celda para Viaje Rápido</span>
-            </div>
-          </div>
-
-          <div class="map-sidebar">
-            <div class="sidebar-section">
-              <div class="section-heading">
-                <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-                </svg>
-                <span>Viaje Rápido</span>
-              </div>
-              <button type="button" id="btn-return-overworld" class="pm-btn-primary hidden">
-                <span>Volver a Teselia (Exterior)</span>
-              </button>
-              <div id="fast-travel-presets" class="preset-list"></div>
-            </div>
-
-            <div class="sidebar-section sidebar-search-section">
-              <div class="section-heading">
-                <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="11" cy="11" r="8"></circle>
-                  <path d="m21 21-4.3-4.3"></path>
-                </svg>
-                <span>Todas las Zonas</span>
-              </div>
-              <input type="text" id="zone-search-input" class="ds-input" placeholder="Buscar ciudad, ruta o interior..." autocomplete="off">
-              <div id="zone-search-results" class="zone-search-list"></div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- SUBVIEW: ZONAS Y WARPS -->
-      <section class="ds-panel" id="panel-zone" data-panel="zone">
-        <div class="zone-panel-layout">
-          <div class="zone-meta-card">
-            <div class="section-heading">
-              <span>Metadatos del Chunk Activo</span>
-            </div>
-            <div id="zone-meta-grid" class="meta-kv-grid"></div>
-          </div>
-
-          <div class="zone-lists-row">
-            <div class="zone-list-card">
-              <div class="section-heading">
-                <span>Warps y Puertas</span>
-                <span id="warps-count" class="count-pill mono">0</span>
-              </div>
-              <div id="zone-warps-list" class="entity-list"></div>
-            </div>
-
-            <div class="zone-list-card">
-              <div class="section-heading">
-                <span>NPCs en la Zona</span>
-                <span id="npcs-count" class="count-pill mono">0</span>
-              </div>
-              <div id="zone-npcs-list" class="entity-list"></div>
-            </div>
+        <div class="map-canvas-wrap">
+          <canvas id="world-map-canvas" width="580" height="440" role="img" aria-label="Mapa de Teselia"></canvas>
+          <div id="map-tooltip" class="hidden"></div>
+          <div class="map-legend">
+            <span class="legend-dot player"></span><span>Jugador</span>
+            <span class="legend-dot town"></span><span>Ciudad / Pueblo</span>
+            <span class="legend-dot route"></span><span>Ruta</span>
           </div>
         </div>
       </section>
@@ -469,7 +374,7 @@
           </div>
 
           <div class="setting-card setting-card-wide">
-            <div class="setting-label">Mundo, Depuración y Partida</div>
+            <div class="setting-label">Mundo y Partida</div>
             <div class="toggles-grid toggles-grid-3">
               <label class="toggle-item">
                 <span>Edificios 3D</span>
@@ -486,18 +391,6 @@
               <label class="toggle-item">
                 <span>Niebla Lejana</span>
                 <input type="checkbox" id="opt-fog" checked>
-                <span class="toggle-switch"></span>
-              </label>
-
-              <label class="toggle-item">
-                <span>Noclip / Volar</span>
-                <input type="checkbox" id="opt-noclip">
-                <span class="toggle-switch"></span>
-              </label>
-
-              <label class="toggle-item">
-                <span>Rejilla de Colisiones</span>
-                <input type="checkbox" id="opt-collisions">
                 <span class="toggle-switch"></span>
               </label>
 
@@ -523,7 +416,7 @@
             <div class="help-card-title">Cámara y Atajos</div>
             <div class="help-row"><kbd>C</kbd><span>Cambiar cámara (Clásica DS / Libre 3D / Aérea)</span></div>
             <div class="help-row"><kbd>T</kbd><span>Cambiar hora del día</span></div>
-            <div class="help-row"><kbd>V</kbd><span>Activar o desactivar modo Noclip</span></div>
+            <div class="help-row"><kbd>M</kbd><span>Ver el mapa de Teselia</span></div>
             <div class="help-row"><kbd>H</kbd><span>Mostrar u ocultar barra inferior de atajos</span></div>
           </div>
         </div>

@@ -114,7 +114,6 @@ class RunnerApp {
     this.elZoneScope = document.getElementById('hud-zone-scope');
     this.elClock = document.getElementById('hud-clock');
     this.elMoney = document.getElementById('hud-money');
-    this.elNoclipTag = document.getElementById('hud-noclip-tag');
     this.elPartyBar = document.getElementById('hud-party-bar');
     this.elPartyTooltip = document.getElementById('hud-party-tooltip');
     this.elFps = document.getElementById('hud-fps');
@@ -130,7 +129,6 @@ class RunnerApp {
     this.elDialogueCaret = document.getElementById('npc-dialogue-caret');
 
     this.status = null;
-    this.worldData = null;
     this.streamer = null;
     this.npcManager = null;
     this.physics = null;
@@ -148,7 +146,6 @@ class RunnerApp {
     this._hoveredPartyIdx = -1;
     this.stepsSinceBattle = 0;
     this._encounterPending = false;
-    this.lastOverworldPos = { mx: 24, my: 22, tileX: 16, tileY: 16, chunkId: 0 };
     this.lastHudChunkId = null;
     this.errors = [];
 
@@ -205,7 +202,6 @@ class RunnerApp {
         fetchJson('/api/world'),
       ]);
       this.status = status;
-      this.worldData = worldData;
 
       this._setBootStatus('Inicializando streaming de mundo Teselia...');
       this.streamer = new WorldStreamer({
@@ -280,14 +276,9 @@ class RunnerApp {
 
       this.ui = new SecondScreenUI({
         story: this.story,
-        onFastTravel: (dest) => this.fastTravel(dest),
         onSettingsChange: (partial) => this.applyHDSettings(partial),
-        onNoclipChange: (enabled) => this.setNoclip(enabled),
-        onWarp: (warp) => this.handleWarp(warp),
-        onReturnOverworld: () => this.returnToOverworld(),
         onSave: () => this.saveGame(true),
         onResetSave: () => this.resetSave(),
-        onChooseStarterPrompt: () => this.openStarterPrompt(),
         onPartyUpdated: () => this._renderPartyHud(),
         onToast: (msg) => this.showToast(msg, 2000),
         onToggle: (open) => {
@@ -306,8 +297,7 @@ class RunnerApp {
       });
 
       this.ui.setRomInfo(status);
-      this.ui.setWorldData(worldData);
-      this.ui.syncSettings(this.renderer.getHDSettings(), false);
+      this.ui.syncSettings(this.renderer.getHDSettings());
       this._renderPartyHud();
       this._updateStoryHudCounters();
 
@@ -320,7 +310,6 @@ class RunnerApp {
       this.npcManager?.syncChunks(this.streamer.getActiveChunks());
 
       this._bindGlobalEvents();
-      this._exposeDebugHandle();
 
       this.ready = true;
       this.elBootOverlay?.classList.add('fade-out');
@@ -342,11 +331,8 @@ class RunnerApp {
     if (saved && typeof saved.mx === 'number' && typeof saved.my === 'number') {
       try {
         const matId = saved.matrixId ?? 0;
-        await this.streamer.loadMatrix(matId, saved.mx, saved.my);
+        await this.streamer.loadMatrix(matId, saved.mx, saved.my, saved.activeHeaderId);
         this.physics.teleportTo(saved.mx, saved.my, saved.tileX ?? 15, saved.tileY ?? 15, saved.facing || 'south');
-        if (matId === 0) {
-          this.lastOverworldPos = { mx: saved.mx, my: saved.my, tileX: saved.tileX ?? 15, tileY: saved.tileY ?? 15 };
-        }
         this._refreshZoneHud();
         return;
       } catch (_) {
@@ -354,22 +340,13 @@ class RunnerApp {
       }
     }
 
-    const arcilla = this.status?.story_locations?.pueblo_arcilla || {};
-    this.lastOverworldPos = {
-      mx: arcilla.mx ?? 24,
-      my: arcilla.my ?? 23,
-      tileX: arcilla.tile_x ?? 15,
-      tileY: arcilla.tile_y ?? 15,
-      chunkId: arcilla.chunk_id ?? 0,
-    };
-
     const house2f = this.status?.story_locations?.house_2f;
     if (house2f && typeof house2f.matrix_id === 'number') {
       const mx = house2f.mx ?? 0;
       const my = house2f.my ?? 0;
       const tx = house2f.tile_x ?? 5;
       const ty = house2f.tile_y ?? 5;
-      await this.streamer.loadMatrix(house2f.matrix_id, mx, my);
+      await this.streamer.loadMatrix(house2f.matrix_id, mx, my, house2f.header_id);
       this.physics.teleportTo(mx, my, tx, ty, 'south');
       this._refreshZoneHud();
       return;
@@ -378,16 +355,15 @@ class RunnerApp {
     const start = this.status?.start || this.status?.spawn || {};
     const startChunkId = start.chunk_id ?? this.status?.start_chunk_id ?? 0;
     const cell = this.streamer.findMatrixCellForChunk(startChunkId);
-    const mx = start.matrix_x ?? start.mx ?? cell?.mx ?? 24;
-    const my = start.matrix_y ?? start.my ?? cell?.my ?? 23;
+    const mx = start.matrix_x ?? start.mx ?? cell?.x ?? 24;
+    const my = start.matrix_y ?? start.my ?? cell?.y ?? 23;
 
-    await this.streamer.updateFocus(mx, my);
+    await this.streamer.loadMatrix(start.matrix_id ?? 0, mx, my, start.header_id);
 
     const walkable = await this.streamer.findWalkableTile(startChunkId);
     const tileX = start.tile_x ?? walkable?.tileX ?? 15;
     const tileY = start.tile_y ?? walkable?.tileY ?? 15;
 
-    this.lastOverworldPos = { mx, my, tileX, tileY, chunkId: startChunkId };
     this.physics.teleportTo(mx, my, tileX, tileY, 'south');
     this._refreshZoneHud();
   }
@@ -402,7 +378,7 @@ class RunnerApp {
     });
 
     this.elBtnOpenDs?.addEventListener('click', () => {
-      this.ui?.toggle('home');
+      if (!this.isTransitioning) this.ui?.toggle('home');
     });
 
     this.elBtnHideHints?.addEventListener('click', () => {
@@ -415,6 +391,7 @@ class RunnerApp {
     });
 
     window.addEventListener('keydown', (e) => {
+      if (this.isTransitioning) return;
       const targetTag = e.target?.tagName;
       const isTyping = targetTag === 'INPUT' || targetTag === 'TEXTAREA';
 
@@ -467,7 +444,6 @@ class RunnerApp {
           Digit2: 'bag',
           Digit3: 'trainer',
           Digit4: 'pokedex',
-          Digit5: 'zone',
           Digit6: 'graphics',
           KeyM: 'map',
           KeyH: 'help',
@@ -487,13 +463,10 @@ class RunnerApp {
           }
           return;
         }
-        if (!this.ui?.isOpen && !this.battleUI?.isActive && !this.isTransitioning) {
-          const allowNoclipFly = this.physics?.noclip && (e.code === 'Space' || e.code === 'KeyE');
-          if (!allowNoclipFly) {
-            e.preventDefault();
-            if (!e.repeat) this.interactNpc();
-            return;
-          }
+        if (!this.ui?.isOpen && !this.battleUI?.isActive) {
+          e.preventDefault();
+          if (!e.repeat) this.interactNpc();
+          return;
         }
       }
 
@@ -509,7 +482,7 @@ class RunnerApp {
       if (e.code === 'KeyC') {
         const mode = this.renderer?.cycleCameraMode();
         if (mode) {
-          this.ui?.syncSettings(this.renderer.getHDSettings(), this.physics.getState().noclip);
+          this.ui?.syncSettings(this.renderer.getHDSettings());
           this.showToast(`Cámara: ${CAMERA_LABELS[mode] || mode}`);
         }
         return;
@@ -519,17 +492,9 @@ class RunnerApp {
         const tod = this.renderer?.cycleTimeOfDay();
         if (tod) {
           this._updateStoryHudCounters();
-          this.ui?.syncSettings(this.renderer.getHDSettings(), this.physics.getState().noclip);
+          this.ui?.syncSettings(this.renderer.getHDSettings());
           this.showToast(`Hora del día: ${TOD_LABELS[tod] || tod}`);
         }
-        return;
-      }
-
-      if (e.code === 'KeyV') {
-        const enabled = this.physics?.toggleNoclip();
-        this._updateNoclipHud(enabled);
-        this.ui?.syncSettings(this.renderer.getHDSettings(), enabled);
-        this.showToast(enabled ? 'Modo Noclip / Volar activado' : 'Modo Noclip desactivado');
         return;
       }
 
@@ -701,23 +666,6 @@ class RunnerApp {
     return res;
   }
 
-  openStarterPrompt() {
-    this.openDialogueSequence({
-      context: 'choose_starter',
-      pages: [
-        {
-          speaker: 'Prof.ª Encina',
-          text: 'Elige a tu primer compañero Pokémon para recorrer Teselia: Snivy (Planta), Tepig (Fuego) u Oshawott (Agua).',
-        },
-      ],
-      choices: [
-        { label: 'Snivy (Planta)', value: 'starter_snivy' },
-        { label: 'Tepig (Fuego)', value: 'starter_tepig' },
-        { label: 'Oshawott (Agua)', value: 'starter_oshawott' },
-      ],
-    });
-  }
-
   openDialogueSequence(seq) {
     if (!seq || !Array.isArray(seq.pages) || !seq.pages.length) return;
     this.physics?.clearInputs();
@@ -858,10 +806,12 @@ class RunnerApp {
   }
 
   saveGame(showFeedback = true) {
+    if (this.isTransitioning) return false;
     const st = this.physics?.getState();
     const pos = st
       ? {
           matrixId: this.streamer?.getActiveMatrixId() ?? 0,
+          activeHeaderId: this.streamer?.getHeaderIdAtMatrix(st.mx, st.my) ?? null,
           mx: st.mx,
           my: st.my,
           tileX: st.tileX,
@@ -893,18 +843,7 @@ class RunnerApp {
     if (!this.renderer) return;
     this.renderer.setHDSettings(partial);
     this._updateStoryHudCounters();
-    this.ui?.syncSettings(this.renderer.getHDSettings(), this.physics?.getState().noclip ?? false);
-  }
-
-  setNoclip(enabled) {
-    if (!this.physics) return;
-    this.physics.setNoclip(Boolean(enabled));
-    this._updateNoclipHud(Boolean(enabled));
-    this.ui?.syncSettings(this.renderer?.getHDSettings(), Boolean(enabled));
-  }
-
-  _updateNoclipHud(enabled) {
-    this.elNoclipTag?.classList.toggle('hidden', !enabled);
+    this.ui?.syncSettings(this.renderer.getHDSettings());
   }
 
   _updateStoryHudCounters() {
@@ -933,141 +872,27 @@ class RunnerApp {
     }
   }
 
-  async fastTravel(dest) {
-    if (!dest) return;
-    const label = dest.name || dest.label || 'Destino';
-    this.ui?.close();
-
-    await this._withWarpFade(async () => {
-      const targetMatrix = dest.matrixId ?? dest.matrix_id ?? 0;
-      const rawMx = dest.mx ?? dest.matrix_x;
-      const rawMy = dest.my ?? dest.matrix_y;
-      const rawChunkId = dest.chunkId ?? dest.chunk_id;
-      const rawTileX = dest.tileX ?? dest.tile_x;
-      const rawTileY = dest.tileY ?? dest.tile_y;
-
-      if ((this.streamer.getActiveMatrixId() ?? 0) === 0 && targetMatrix !== 0) {
-        const st = this.physics.getState();
-        this.lastOverworldPos = { mx: st.mx, my: st.my, tileX: st.tileX, tileY: st.tileY };
-      }
-
-      if (targetMatrix === 0) {
-        let mx = rawMx;
-        let my = rawMy;
-        const chunkId = rawChunkId;
-
-        if ((mx === null || mx === undefined || my === null || my === undefined) && chunkId !== null && chunkId !== undefined) {
-          const cell = this.streamer.findMatrixCellForChunk(chunkId);
-          if (cell) {
-            mx = cell.mx;
-            my = cell.my;
-          }
-        }
-        mx = mx ?? 24;
-        my = my ?? 23;
-
-        await this.streamer.loadMatrix(0, mx, my);
-        const cellInfo = this.streamer.getMatrixCell(mx, my);
-        const cid = chunkId ?? cellInfo?.chunkId ?? 0;
-        const walkable = await this.streamer.findWalkableTile(cid);
-        const tx = rawTileX ?? walkable?.tileX ?? 16;
-        const ty = rawTileY ?? walkable?.tileY ?? 16;
-        this.physics.teleportTo(mx, my, tx, ty, 'south');
-      } else {
-        const mx = rawMx ?? 0;
-        const my = rawMy ?? 0;
-        await this.streamer.loadMatrix(targetMatrix, mx, my);
-        const cellInfo = this.streamer.getMatrixCell(mx, my);
-        const cid = rawChunkId ?? cellInfo?.chunkId;
-        const walkable = cid !== null && cid !== undefined ? await this.streamer.findWalkableTile(cid) : null;
-        const tx = rawTileX ?? walkable?.tileX ?? 16;
-        const ty = rawTileY ?? walkable?.tileY ?? 16;
-        this.physics.teleportTo(mx, my, tx, ty, 'north');
-      }
-    });
-
-    this.showToast(`Viaje rápido: ${label}`);
-  }
-
   async handleWarp(warp) {
-    if (!warp || this.isTransitioning) return;
-    this.ui?.close();
+    if (warp?.dest_chunk_id == null || this.isTransitioning) return;
+    const {
+      dest_header_id: activeHeaderId,
+      dest_matrix_id: matrixId,
+      dest_matrix_x: mx,
+      dest_matrix_y: my,
+      dest_local_x: tileX,
+      dest_local_y: tileY,
+    } = warp;
+    const facing = warp.dest_facing ?? this.physics.getState().facing;
 
-    const destHeader = warp.dest_header_id ?? warp.dest_header ?? warp.dest_map ?? warp.target_header;
-    const zones = this.worldData?.zones || [];
-    const zone = destHeader !== undefined && destHeader !== null
-      ? zones.find((z) => (z.header_id ?? z.id) === destHeader)
-      : null;
-
-    const currentMatrix = this.streamer.getActiveMatrixId() ?? 0;
-    const destMatrix = warp.dest_matrix_id ?? warp.dest_matrix ?? zone?.matrix_id ?? (currentMatrix === 0 ? 1 : 0);
-    const destName = warp.dest_location_name || warp.dest_name || zone?.location_name || zone?.name || `Zona #${destHeader ?? '?'}`;
-
-    // Shared Pokémon Center exit warps point to header 0 / dynamic return matrix
-    if (currentMatrix === 13 && (destHeader === 0 || destHeader === undefined || destHeader === null)) {
-      await this.returnToOverworld();
-      return;
+    try {
+      await this._withWarpFade(async () => {
+        await this.streamer.loadMatrix(matrixId, mx, my, activeHeaderId);
+        this.physics.teleportTo(mx, my, tileX, tileY, facing);
+      });
+    } catch (err) {
+      this.errors.push(err?.message || String(err));
+      this.showToast('No se pudo cargar el destino.');
     }
-
-    if (
-      destMatrix === 0 &&
-      currentMatrix !== 0 &&
-      warp.dest_local_x === undefined &&
-      warp.dest_x === undefined &&
-      warp.dest_matrix_x === undefined
-    ) {
-      await this.returnToOverworld();
-      return;
-    }
-
-    await this._withWarpFade(async () => {
-      if (currentMatrix === 0 && destMatrix !== 0) {
-        const st = this.physics.getState();
-        this.lastOverworldPos = { mx: st.mx, my: st.my, tileX: st.tileX, tileY: st.tileY };
-      }
-
-      if (destMatrix === 0) {
-        const mx = warp.dest_matrix_x ?? warp.dest_mx ?? (typeof warp.dest_x === 'number' ? Math.floor(warp.dest_x / 32) : this.lastOverworldPos.mx);
-        const my = warp.dest_matrix_y ?? warp.dest_my ?? (typeof warp.dest_y === 'number' ? Math.floor(warp.dest_y / 32) : this.lastOverworldPos.my);
-        const tx = warp.dest_local_x ?? (typeof warp.dest_x === 'number' ? ((warp.dest_x % 32) + 32) % 32 : this.lastOverworldPos.tileX);
-        const ty = warp.dest_local_y ?? (typeof warp.dest_y === 'number' ? ((warp.dest_y % 32) + 32) % 32 : this.lastOverworldPos.tileY);
-
-        await this.streamer.loadMatrix(0, mx, my);
-        this.physics.teleportTo(mx, my, tx, ty, 'south');
-      } else {
-        const mx = warp.dest_matrix_x ?? warp.dest_mx ?? 0;
-        const my = warp.dest_matrix_y ?? warp.dest_my ?? 0;
-        await this.streamer.loadMatrix(destMatrix, mx, my);
-        const cellInfo = this.streamer.getMatrixCell(mx, my);
-        const cid = warp.dest_chunk_id ?? cellInfo?.chunkId;
-        const walkable = cid !== null && cid !== undefined ? await this.streamer.findWalkableTile(cid) : null;
-        const tx =
-          typeof warp.dest_local_x === 'number'
-            ? warp.dest_local_x
-            : typeof warp.dest_x === 'number' && warp.dest_x < 32
-              ? warp.dest_x
-              : (walkable?.tileX ?? 16);
-        const ty =
-          typeof warp.dest_local_y === 'number'
-            ? warp.dest_local_y
-            : typeof warp.dest_y === 'number' && warp.dest_y < 32
-              ? warp.dest_y
-              : (walkable?.tileY ?? 16);
-        this.physics.teleportTo(mx, my, tx, ty, 'north');
-      }
-    });
-
-    this.showToast(`Entrando a ${destName}`);
-  }
-
-  async returnToOverworld() {
-    this.ui?.close();
-    const pos = this.lastOverworldPos || { mx: 24, my: 22, tileX: 16, tileY: 16 };
-    await this._withWarpFade(async () => {
-      await this.streamer.loadMatrix(0, pos.mx, pos.my);
-      this.physics.teleportTo(pos.mx, pos.my, pos.tileX, pos.tileY, 'south');
-    });
-    this.showToast('De vuelta en Teselia');
   }
 
   _setHudText(el, key, value) {
@@ -1101,7 +926,7 @@ class RunnerApp {
       this._accumulator += clampedDt;
       const yaw = this.renderer.getCameraYaw ? this.renderer.getCameraYaw() : 0;
       let subSteps = 0;
-      while (this._accumulator >= FIXED_DT && subSteps < MAX_SUB_STEPS) {
+      while (this._accumulator >= FIXED_DT && subSteps < MAX_SUB_STEPS && !this.isTransitioning) {
         if (!this.dialogueOpen && !this.ui?.isOpen) {
           this.physics.stepFixed(FIXED_DT, yaw);
         } else {
@@ -1160,7 +985,6 @@ class RunnerApp {
       return;
     }
     this.stepsSinceBattle++;
-    if (st.noclip) return;
 
     const zoneInfo = this.streamer?.getCurrentZoneInfo(st.x, st.z);
     const zName = (zoneInfo?.locationName || '').toLowerCase();
@@ -1169,7 +993,7 @@ class RunnerApp {
     const beh = tile?.behavior || 0;
     const isWaterTile = (beh >= 0x10 && beh <= 0x18) || (beh >= 0x94 && beh <= 0x97);
     const isSurf = st.isSurfing === true || isWaterTile;
-    if (!st.inTallGrass && !isCave && !isSurf) return;
+    if ((!st.inTallGrass && !isCave && !isSurf) || !this.story.getParty().length) return;
 
     if (this.stepsSinceBattle >= 3 && Math.random() < 0.14) {
       const terrain = isSurf ? 'surf' : (isCave ? 'cave' : 'grass');
@@ -1214,61 +1038,6 @@ class RunnerApp {
     } finally {
       this._encounterPending = false;
     }
-  }
-
-  _exposeDebugHandle() {
-    window.__RUNNER__ = {
-      app: this,
-      streamer: this.streamer,
-      npcManager: this.npcManager,
-      physics: this.physics,
-      renderer: this.renderer,
-      story: this.story,
-      ui: this.ui,
-      battleUI: this.battleUI,
-      get ready() {
-        return this.app.ready;
-      },
-      get errors() {
-        return this.app.errors;
-      },
-      getState: () => {
-        const player = this.physics?.getState() || null;
-        const zone = player ? this.streamer?.getCurrentZoneInfo(player.x, player.z) : null;
-        return {
-          ready: this.ready,
-          player,
-          zone,
-          npcCount: this.npcManager ? this.npcManager.getNpcCount() : 0,
-          dialogueOpen: this.dialogueOpen,
-          activeDialogue: this._activeDialogue,
-          hdSettings: this.renderer?.getHDSettings() || null,
-          rendererStats: this.renderer?.getStats() || null,
-          streamerStats: this.streamer?.getStats() || null,
-          secondScreenOpen: Boolean(this.ui?.isOpen),
-          battle: this.battleUI?.getState() || { active: false },
-          story: this.story.getState(),
-          errors: this.errors,
-        };
-      },
-      interactNpc: () => this.interactNpc(),
-      closeDialogue: () => this.closeDialogue(),
-      openStarterPrompt: () => this.openStarterPrompt(),
-      chooseStarter: (key) => this.chooseStarter(key),
-      saveGame: () => this.saveGame(true),
-      getStoryState: () => this.story.getState(),
-      fastTravel: (dest) => this.fastTravel(dest),
-      triggerWarp: (warp) => this.handleWarp(warp),
-      returnToOverworld: () => this.returnToOverworld(),
-      toggleSecondScreen: (tab = 'home') => this.ui?.toggle(tab),
-      setHDSettings: (opts) => this.applyHDSettings(opts),
-      setNoclip: (val) => this.setNoclip(val),
-      triggerWildEncounter: (terrain = 'grass') => this.triggerWildEncounter(terrain),
-      getBattleState: () => this.battleUI?.getState() || { active: false },
-      battleMove: (idx = 0) => this.battleUI?.useMove(idx),
-      battleThrowBall: () => this.battleUI?.throwBall(),
-      battleRun: () => this.battleUI?.run(),
-    };
   }
 }
 

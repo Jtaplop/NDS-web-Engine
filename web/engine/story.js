@@ -223,9 +223,6 @@ export class StoryManager {
   }
 
   _createDefaultState() {
-    // Keep a Lv. 5 fallback mon in case of quick fast-travel before opening the gift box,
-    // while starterChosen remains null so choosing Snivy/Tepig/Oshawott sets the real starter.
-    const defaultMon = cloneMon(STARTER_TEMPLATES.tepig);
     return {
       version: 1,
       playerName: 'Lucho',
@@ -251,7 +248,7 @@ export class StoryManager {
         runningShoes: true,
         townMap: true,
       },
-      party: [defaultMon],
+      party: [],
       pokedex: {},
       savedPosition: null,
       lastSavedAt: null,
@@ -781,7 +778,7 @@ export class StoryManager {
         ...parsed,
         flags: { ...def.flags, ...(parsed.flags || {}) },
         bag: { ...def.bag, ...(parsed.bag || {}) },
-        party: Array.isArray(parsed.party) && parsed.party.length
+        party: Array.isArray(parsed.party)
           ? parsed.party.slice(0, 6).map((m, idx) => normalizePokemon(m, idx))
           : def.party,
         pokedex: parsed.pokedex && typeof parsed.pokedex === 'object' ? parsed.pokedex : def.pokedex,

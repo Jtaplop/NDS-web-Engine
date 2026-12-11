@@ -1,6 +1,6 @@
 /**
  * OverworldPhysics — Gen 5 Tile-Grid Movement, 60Hz Fixed Timestep + Interpolation,
- * Ledges, Elevation, 3D Occupancy Checks, Warps & Noclip Flight.
+ * Ledges, Elevation, 3D Occupancy Checks, and Warps.
  * Zero external dependencies. Pure ES6 module.
  */
 
@@ -31,6 +31,8 @@ const DIR_DELTAS = {
   east: { dx: 1, dy: 0 },
 };
 
+const BUILDING_DOOR_TRANSITION = 3;
+
 export function isTallGrassTile(tile) {
   if (!tile) return false;
   if (tile.behavior === 0x03) return false;
@@ -50,10 +52,6 @@ export function isWaterTile(tile) {
   if (colLo === 0x16 || colLo === 0x56) return true;
   const beh = tile.behavior || 0;
   return beh === 0x3d || beh === 0x3f || beh === 0x43 || (beh >= 0x94 && beh <= 0x97);
-}
-
-function isDoorBehavior(beh) {
-  return beh >= 0x60 && beh <= 0x6f;
 }
 
 /**
@@ -122,7 +120,6 @@ function createStateSnapshot() {
     walkPhase: 0,
     stepParity: 0,
     stepProgress: 0,
-    noclip: false,
     stepCount: 0,
   };
 }
@@ -164,7 +161,6 @@ export class OverworldPhysics {
     this.stepParity = 0;
     this.stepProgress = 0;
     this._surfBobPhase = 0;
-    this.noclip = false;
 
     // Interpolation state for tile-to-tile movement
     this._moveActive = false;
@@ -185,9 +181,9 @@ export class OverworldPhysics {
     // Input state
     this._keys = new Set();
 
-    // Tracking for zone changes & warp debounce
+    // Track the arrival doorway until the player walks out of its footprint.
     this._lastZoneKey = '';
-    this._warpCooldown = 0;
+    this._arrivalWarp = null;
     this._stepCount = 0;
 
     // Movement speeds
@@ -195,8 +191,6 @@ export class OverworldPhysics {
     this.runTileDuration = 0.115; // ~8.7 tiles/sec
     this.surfTileDuration = 0.15; // smooth swimming speed
     this.ledgeDuration = 0.34;
-    this.noclipSpeed = 240.0; // world units/sec
-    this.noclipBoostSpeed = 560.0;
 
     // Pre-allocated state objects for zero-allocation hot loop
     this._prevState = createStateSnapshot();
@@ -231,7 +225,6 @@ export class OverworldPhysics {
     target.walkPhase = this.walkPhase;
     target.stepParity = this.stepParity;
     target.stepProgress = this.stepProgress;
-    target.noclip = this.noclip;
     target.stepCount = this._stepCount;
     return target;
   }
@@ -261,7 +254,6 @@ export class OverworldPhysics {
     p.walkPhase = c.walkPhase;
     p.stepParity = c.stepParity;
     p.stepProgress = c.stepProgress;
-    p.noclip = c.noclip;
     p.stepCount = c.stepCount;
   }
 
@@ -292,7 +284,7 @@ export class OverworldPhysics {
     this.stepProgress = 0;
     this.inTallGrass = isTallGrassTile(tile);
     this.isSurfing = isWaterTile(tile);
-    this._warpCooldown = 0.65;
+    this._arrivalWarp = this._findWarpAt(this.mx, this.my, this.tileX, this.tileY);
     this._accumulator = 0;
 
     this.syncPrevToCurr();
@@ -300,50 +292,6 @@ export class OverworldPhysics {
 
     this.streamer.updateFocus(this.mx, this.my);
     this._checkZoneChanged();
-  }
-
-  setWorldPosition(x, y, z) {
-    this.x = x;
-    this.y = y;
-    this.z = z;
-    const pos = this.streamer.worldToMatrixTile(x, z);
-    this.mx = pos.mx;
-    this.my = pos.my;
-    this.tileX = pos.tileX;
-    this.tileY = pos.tileY;
-    this._moveActive = false;
-    this._moveT = 0;
-    this.isMoving = false;
-    this.isJumping = false;
-    this.jumpHeight = 0;
-    this._accumulator = 0;
-
-    this.syncPrevToCurr();
-    this._syncStateSnapshot(this._interpState);
-
-    this.streamer.updateFocus(this.mx, this.my);
-    this._checkZoneChanged();
-  }
-
-  setNoclip(enabled) {
-    const next = !!enabled;
-    if (this.noclip === next) return;
-    this.noclip = next;
-    if (!next) {
-      // Snap back to nearest tile when exiting noclip
-      const pos = this.streamer.worldToMatrixTile(this.x, this.z);
-      this.teleportTo(pos.mx, pos.my, pos.tileX, pos.tileY, this.facing);
-    } else {
-      this._moveActive = false;
-      this.isJumping = false;
-      this.jumpHeight = 0;
-      this.syncPrevToCurr();
-    }
-  }
-
-  toggleNoclip() {
-    this.setNoclip(!this.noclip);
-    return this.noclip;
   }
 
   setKey(code, pressed) {
@@ -451,7 +399,7 @@ export class OverworldPhysics {
     if (!tile) {
       // Chunk still loading or has no sec 1 grid
       if (ch && ch.ready && (!ch.data || !ch.data.tiles || ch.data.tiles.length === 0)) {
-        if (!this.noclip && this.npcManager && this.npcManager.isOccupiedByNpc(mx, my, tileX, tileY, this.y)) {
+        if (this.npcManager?.isOccupiedByNpc(mx, my, tileX, tileY, this.y)) {
           return res;
         }
         res.allowed = true;
@@ -476,7 +424,7 @@ export class OverworldPhysics {
 
         const landingChunk = this.streamer.getChunkAtMatrix(landing.mx, landing.my);
         const landingY = elevationToWorldY(landingTile.elevation, landingChunk, landing.tileX, landing.tileY);
-        if (!this.noclip && this.npcManager && this.npcManager.isOccupiedByNpc(landing.mx, landing.my, landing.tileX, landing.tileY, landingY)) {
+        if (this.npcManager?.isOccupiedByNpc(landing.mx, landing.my, landing.tileX, landing.tileY, landingY)) {
           return res;
         }
         res.allowed = true;
@@ -506,7 +454,7 @@ export class OverworldPhysics {
 
       const landingChunk = this.streamer.getChunkAtMatrix(landing.mx, landing.my);
       const landingY = elevationToWorldY(landingTile.elevation, landingChunk, landing.tileX, landing.tileY);
-      if (!this.noclip && this.npcManager && this.npcManager.isOccupiedByNpc(landing.mx, landing.my, landing.tileX, landing.tileY, landingY)) {
+      if (this.npcManager?.isOccupiedByNpc(landing.mx, landing.my, landing.tileX, landing.tileY, landingY)) {
         return res;
       }
       res.allowed = true;
@@ -519,7 +467,7 @@ export class OverworldPhysics {
 
     // Surfable water tiles (is_water / col_lo 0x16 / beh 0x3F etc.)
     if (isWaterTile(tile)) {
-      if (!this.noclip && this.npcManager && this.npcManager.isOccupiedByNpc(mx, my, tileX, tileY, targetY)) {
+      if (this.npcManager?.isOccupiedByNpc(mx, my, tileX, tileY, targetY)) {
         return res;
       }
       res.allowed = true;
@@ -536,7 +484,16 @@ export class OverworldPhysics {
     }
 
     // 3D Elevation-Band NPC Occupancy Check
-    if (!this.noclip && this.npcManager && this.npcManager.isOccupiedByNpc(mx, my, tileX, tileY, targetY)) {
+    if (this.npcManager?.isOccupiedByNpc(mx, my, tileX, tileY, targetY)) {
+      // A few scripted NPCs stay on the only approach tile to a building doorway.
+      const { dx, dy } = DIR_DELTAS[moveDir];
+      const beyond = this._offsetTile(mx, my, tileX, tileY, dx, dy, this._ledgeLandingScratch);
+      if (
+        this._arrivalWarp?.transition_type === BUILDING_DOOR_TRANSITION ||
+        this._findWarpAt(beyond.mx, beyond.my, beyond.tileX, beyond.tileY)?.transition_type === BUILDING_DOOR_TRANSITION
+      ) {
+        this.npcManager.clearDoorway?.(mx, my, tileX, tileY, targetY, moveDir, this._currState);
+      }
       return res;
     }
 
@@ -551,16 +508,7 @@ export class OverworldPhysics {
   stepFixed(fixedDt = FIXED_DT, cameraYaw = 0) {
     this._snapshotPrevFromCurr();
 
-    if (this._warpCooldown > 0) {
-      this._warpCooldown = Math.max(0, this._warpCooldown - fixedDt);
-    }
-
     this.isRunning = this._isRunHeld();
-
-    if (this.noclip) {
-      this._updateNoclip(fixedDt, cameraYaw);
-      return this._syncStateSnapshot(this._currState);
-    }
 
     if (this.isSurfing) {
       this._surfBobPhase += fixedDt * 4.2;
@@ -694,7 +642,6 @@ export class OverworldPhysics {
     } else {
       out.stepProgress = c.stepProgress;
     }
-    out.noclip = c.noclip;
     out.stepCount = c.stepCount;
     return out;
   }
@@ -706,8 +653,7 @@ export class OverworldPhysics {
     // Check door/location warps BEFORE blocking on !tile.walkable
     // (Gen 5 building doors frequently have collision=129 / walkable=false on the warp tile)
     const nextWarp = this._findWarpAt(next.mx, next.my, next.tileX, next.tileY);
-    if (nextWarp && this._warpCooldown <= 0 && this.onWarp) {
-      this._warpCooldown = 0.65;
+    if (nextWarp && nextWarp !== this._arrivalWarp && this.onWarp) {
       this.isMoving = false;
       this.onWarp(nextWarp, this._syncStateSnapshot(this._currState));
       return;
@@ -823,51 +769,10 @@ export class OverworldPhysics {
     }
 
     this._checkZoneChanged();
-    this._checkWarpTrigger(tile);
-  }
-
-  _updateNoclip(dt, cameraYaw) {
-    const { ix, iz } = this._getDesiredInputVector();
-    let iy = 0;
-    if (this._keys.has('Space') || this._keys.has('KeyE')) iy += 1;
-    if (this._keys.has('KeyQ') || this._keys.has('ControlLeft')) iy -= 1;
-
-    if (ix !== 0 || iz !== 0 || iy !== 0) {
-      const speed = this.isRunning ? this.noclipBoostSpeed : this.noclipSpeed;
-      const cos = Math.cos(cameraYaw);
-      const sin = Math.sin(cameraYaw);
-      let wx = ix * cos + iz * sin;
-      let wz = -ix * sin + iz * cos;
-      const hLen = Math.hypot(wx, wz);
-      if (hLen > 1e-4) {
-        wx /= hLen;
-        wz /= hLen;
-        if (Math.abs(wx) > Math.abs(wz)) {
-          this.facing = wx > 0 ? 'east' : 'west';
-        } else {
-          this.facing = wz > 0 ? 'south' : 'north';
-        }
-      }
-
-      this.x += wx * speed * dt;
-      this.y = Math.max(-64, Math.min(600, this.y + iy * speed * 0.75 * dt));
-      this.z += wz * speed * dt;
-      this.walkPhase += dt * 10.0;
-      this.isMoving = true;
-
-      const pos = this.streamer.worldToMatrixTile(this.x, this.z);
-      const changedChunk = pos.mx !== this.mx || pos.my !== this.my;
-      this.mx = pos.mx;
-      this.my = pos.my;
-      this.tileX = pos.tileX;
-      this.tileY = pos.tileY;
-
-      if (changedChunk) {
-        this.streamer.updateFocus(this.mx, this.my);
-      }
-      this._checkZoneChanged();
-    } else {
-      this.isMoving = false;
+    const warp = this._findWarpAt(this.mx, this.my, this.tileX, this.tileY);
+    if (warp !== this._arrivalWarp) {
+      this._arrivalWarp = null;
+      if (warp) this.onWarp?.(warp, this._currState);
     }
   }
 
@@ -880,10 +785,6 @@ export class OverworldPhysics {
         this.onZoneChange(info);
       }
     }
-  }
-
-  _isValidWarp(warp) {
-    return Boolean(warp && (warp.dest_chunk_id != null || warp.dest_header_id != null));
   }
 
   _matchWarpInChunk(ch, mx, my, tx, ty, globalOnly = false) {
@@ -901,7 +802,7 @@ export class OverworldPhysics {
     );
 
     for (const warp of ch.events.warps) {
-      if (!this._isValidWarp(warp)) continue;
+      if (warp?.dest_chunk_id == null) continue;
       const w = Math.max(1, warp.width || 1);
       const h = Math.max(1, warp.height || 1);
 
@@ -943,52 +844,11 @@ export class OverworldPhysics {
     return null;
   }
 
-  _checkWarpTrigger(tile) {
-    if (this._warpCooldown > 0 || !this.onWarp) return;
-    const warp = this._findWarpAt(this.mx, this.my, this.tileX, this.tileY);
-    if (warp) {
-      this._warpCooldown = 0.65;
-      this.onWarp(warp, this._syncStateSnapshot(this._currState));
-      return;
-    }
-
-    // Secondary proximity check if stepping directly onto a door tile (behavior 0x60..0x6F)
-    if (tile && isDoorBehavior(tile.behavior || 0)) {
-      const ch = this.streamer.getChunkAtMatrix(this.mx, this.my);
-      if (!ch || !ch.events || !Array.isArray(ch.events.warps) || ch.events.warps.length === 0) {
-        return;
-      }
-      const globalX = this.mx * GRID_SIZE + this.tileX;
-      const globalY = this.my * GRID_SIZE + this.tileY;
-      let nearest = null;
-      let bestDist = Infinity;
-      for (const w of ch.events.warps) {
-        if (!this._isValidWarp(w)) continue;
-        const lx = w.local_x !== undefined ? w.local_x : w.x;
-        const ly = w.local_y !== undefined ? w.local_y : w.y;
-        const dxL = Math.abs(lx - this.tileX);
-        const dyL = Math.abs(ly - this.tileY);
-        const dxG = Math.abs(w.x - globalX);
-        const dyG = Math.abs(w.y - globalY);
-        const d = Math.min(dxL + dyL, dxG + dyG);
-        if (d < bestDist) {
-          bestDist = d;
-          nearest = w;
-        }
-      }
-      if (nearest && bestDist <= 2) {
-        this._warpCooldown = 0.65;
-        this.onWarp(nearest, this._syncStateSnapshot(this._currState));
-      }
-    }
-  }
-
   /**
    * Check whether the player is currently occupying (or stepping into) a given discrete tile & worldY.
    * Used by NpcManager to prevent NPCs from walking onto the player's tile.
    */
   isTileOccupiedByPlayer(mx, my, tileX, tileY, targetWorldY) {
-    if (this.noclip) return false;
     if (Math.abs(this.y - targetWorldY) >= 12.0) return false;
     if (this.mx === mx && this.my === my && this.tileX === tileX && this.tileY === tileY) {
       return true;

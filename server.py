@@ -512,23 +512,20 @@ class RunnerBackend:
         with self.lock:
             chunk = self.maps.get_map_chunk(chunk_id)
             headers = chunk.get("headers") or []
-            primary_hdr = None
-            if header_id is not None:
-                for h in headers:
-                    if h["header_id"] == header_id:
-                        primary_hdr = h
-                        break
-            if primary_hdr is None and headers:
-                primary_hdr = headers[0]
+            if header_id is None:
+                primary_hdr = next(iter(headers), None)
+            else:
+                primary_hdr = next((h for h in headers if h["header_id"] == header_id), None)
+                if primary_hdr is None:
+                    raise ValueError(f"Header {header_id} is not assigned to chunk {chunk_id}")
+                chunk["headers"] = [primary_hdr, *(h for h in headers if h is not primary_hdr)]
 
-            resolved_hid = header_id if header_id is not None else (
-                primary_hdr["header_id"] if primary_hdr is not None else None
-            )
+            resolved_hid = primary_hdr["header_id"] if primary_hdr is not None else None
             eff_tex_id = (
                 primary_hdr["texture_id"]
                 if primary_hdr is not None
                 else self.maps.resolve_effective_texture_id(
-                    chunk_id, mx=matrix_x, my=matrix_y, header_id=resolved_hid
+                    chunk_id, mx=matrix_x, my=matrix_y
                 )
             )
             area_id = eff_tex_id if eff_tex_id is not None else chunk.get("default_texture_id", 0)
@@ -992,6 +989,8 @@ def _make_handler(backend: RunnerBackend):
                 if m:
                     chunk_id = int(m.group(1))
                     hid = _parse_int_param(qs, "header_id")
+                    if "header_id" in qs and hid is None:
+                        raise ValueError("header_id must be an integer")
                     mx = _parse_int_param(qs, "mx")
                     my = _parse_int_param(qs, "my")
                     data = backend.get_chunk(chunk_id, header_id=hid, matrix_x=mx, matrix_y=my)

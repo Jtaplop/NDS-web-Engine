@@ -16,11 +16,11 @@ A zero-dependency desktop WebGL2 3D overworld engine and Python 3.12 ROM server 
 | --- | --- |
 | `W` `A` `S` `D` / Arrow Keys | Move character (grid-aligned with elevation & collision) |
 | `Shift` | Run |
-| `Tab` / `M` | Toggle Nintendo DS 2nd Screen floating pop-up (Map, HD Graphics, Team, Zone & Warps) |
-| `Escape` | Close 2nd Screen pop-up |
+| `Tab` | Open or close the game menu |
+| `M` | View the Teselia Town Map |
+| `Escape` | Go back or close the menu |
 | `C` | Cycle camera mode (`Clásica Gen 5`, `Libre 3D`, `Aérea`) |
 | `T` | Cycle time of day (`Mañana`, `Día`, `Atardecer`, `Noche`, `Ciclo Auto`) |
-| `V` | Toggle Noclip / Fly debug mode |
 
 ## Architecture
 
@@ -38,6 +38,7 @@ A zero-dependency desktop WebGL2 3D overworld engine and Python 3.12 ROM server 
 - `GET /api/world` — Matrix 0 (`29x27`), `chunk_previews`, `region_labels`, and all 427 `zones`.
 - `GET /api/matrix/<id>` — Matrix layout and chunk/header assignments (for interiors and caves).
 - `GET /api/chunk/<id>` — `32x32` tiles (`collision`, `behavior`, `elevation`, `walkable`), enriched `buildings` (with `pack_id` & `is_interior`), `headers`, `area_info`, `default_texture_id`, and `events` (`warps`, `npcs`, `triggers`).
+- `GET /api/chunk/<id>?header_id=...` selects the warps, NPCs, and dialogues for the specified map header when several locations share one chunk.
 - `GET /api/chunk/<id>/mesh3d?texture_id=...` — Cached `BMD0` 3D terrain mesh & texture descriptors.
 - `GET /api/building/<model_id>/mesh3d?pack=...&interior=0|1` — Cached `BMD0` 3D building mesh & textures.
 - `GET /api/textures/<tex_id>/<tex_index>.png?pal_index=...&scale=1` — Cached terrain texture PNG.

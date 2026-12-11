@@ -38,17 +38,6 @@ const TYPE_COLORS = {
   steel: '#64748b',
 };
 
-const FAST_TRAVEL_TARGETS = [
-  'Pueblo Arcilla',
-  'Ruta 1',
-  'Pueblo Terracota',
-  'Ciudad Gres',
-  'Ciudad Porcelana',
-  'Ciudad Mayólica',
-  'Ruta 13',
-  'Cueva Electrorroca',
-];
-
 const VIEW_TITLES = {
   home: 'Menú Principal',
   team: 'Equipo Pokémon',
@@ -56,7 +45,6 @@ const VIEW_TITLES = {
   trainer: 'Personaje e Historia',
   pokedex: 'Pokédex de Teselia',
   map: 'Mapa de Teselia',
-  zone: 'Zonas y Warps',
   graphics: 'Ajustes',
   help: 'Ayuda y Controles',
 };
@@ -74,15 +62,10 @@ const TESELIA_MAP_NODES = [
     x: 0.85,
     y: 0.86,
     labelPos: 'left',
-    storyKey: 'pueblo_arcilla',
-    featuredId: 'pueblo_arcilla',
     matrixId: 0,
     mx: 24,
     my: 23,
-    chunkId: 0,
     headerId: 389,
-    tileX: 15,
-    tileY: 15,
     aliases: ['pueblo arcilla'],
   },
   {
@@ -93,15 +76,10 @@ const TESELIA_MAP_NODES = [
     typeLabel: 'Ruta',
     x: 0.85,
     y: 0.76,
-    storyKey: 'ruta_1',
-    featuredId: 'ruta_1_hierba',
     matrixId: 0,
     mx: 24,
     my: 22,
-    chunkId: 3,
     headerId: 317,
-    tileX: 20,
-    tileY: 19,
     aliases: ['ruta 1'],
   },
   {
@@ -113,14 +91,10 @@ const TESELIA_MAP_NODES = [
     x: 0.85,
     y: 0.66,
     labelPos: 'left',
-    storyKey: 'pueblo_terracota',
     matrixId: 0,
     mx: 24,
     my: 20,
-    chunkId: 5,
     headerId: 397,
-    tileX: 16,
-    tileY: 16,
     aliases: ['pueblo terracota', 'acceso terracota'],
   },
   {
@@ -134,7 +108,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 23,
     my: 19,
-    chunkId: 7,
     headerId: 319,
     aliases: ['ruta 2'],
   },
@@ -147,15 +120,10 @@ const TESELIA_MAP_NODES = [
     x: 0.82,
     y: 0.47,
     labelPos: 'right',
-    storyKey: 'ciudad_gres',
-    featuredId: 'ciudad_gres',
     matrixId: 0,
     mx: 23,
     my: 18,
-    chunkId: 11,
     headerId: 6,
-    tileX: 17,
-    tileY: 16,
     aliases: ['ciudad gres'],
   },
   {
@@ -169,7 +137,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 21,
     my: 17,
-    chunkId: 14,
     headerId: 321,
     aliases: ['ruta 3'],
   },
@@ -185,7 +152,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 19,
     my: 18,
-    chunkId: 18,
     headerId: 16,
     aliases: ['ciudad esmalte'],
   },
@@ -201,7 +167,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 18,
     my: 18,
-    chunkId: 19,
     headerId: 154,
     aliases: ['bosque azulejo'],
   },
@@ -217,10 +182,7 @@ const TESELIA_MAP_NODES = [
     matrixId: 133,
     mx: 0,
     my: 0,
-    chunkId: 639,
     headerId: 249,
-    tileX: 16,
-    tileY: 16,
     aliases: ['puente saeta'],
   },
   {
@@ -232,15 +194,10 @@ const TESELIA_MAP_NODES = [
     x: 0.44,
     y: 0.76,
     labelPos: 'bottom',
-    storyKey: 'ciudad_porcelana',
-    featuredId: 'ciudad_porcelana',
     matrixId: 8,
     mx: 0,
     my: 0,
-    chunkId: 115,
     headerId: 37,
-    tileX: 17,
-    tileY: 13,
     aliases: ['ciudad porcelana', 'acceso porcelana'],
   },
   {
@@ -255,7 +212,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 9,
     my: 23,
-    chunkId: 101,
     headerId: 235,
     aliases: ['isla libertad'],
   },
@@ -270,7 +226,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 13,
     my: 15,
-    chunkId: 31,
     headerId: 326,
     aliases: ['ruta 4', 'zona desierto'],
   },
@@ -283,15 +238,10 @@ const TESELIA_MAP_NODES = [
     x: 0.44,
     y: 0.44,
     labelPos: 'top',
-    storyKey: 'ciudad_mayolica',
-    featuredId: 'ciudad_mayolica',
     matrixId: 0,
     mx: 12,
     my: 13,
-    chunkId: 38,
     headerId: 62,
-    tileX: 16,
-    tileY: 21,
     aliases: ['ciudad mayolica'],
   },
   {
@@ -305,7 +255,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 10,
     my: 13,
-    chunkId: 43,
     headerId: 329,
     aliases: ['ruta 5'],
   },
@@ -321,10 +270,7 @@ const TESELIA_MAP_NODES = [
     matrixId: 106,
     mx: 1,
     my: 1,
-    chunkId: 132,
     headerId: 253,
-    tileX: 22,
-    tileY: 15,
     aliases: ['puente de fayenza'],
   },
   {
@@ -339,7 +285,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 5,
     my: 12,
-    chunkId: 48,
     headerId: 96,
     aliases: ['ciudad fayenza', 'alm. frigorificos'],
   },
@@ -354,7 +299,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 3,
     my: 11,
-    chunkId: 54,
     headerId: 331,
     aliases: ['ruta 6'],
   },
@@ -367,15 +311,10 @@ const TESELIA_MAP_NODES = [
     x: 0.10,
     y: 0.27,
     labelPos: 'right',
-    storyKey: 'cueva_electrorroca',
-    featuredId: 'cueva_electrorroca',
     matrixId: 23,
     mx: 0,
     my: 0,
-    chunkId: 300,
     headerId: 195,
-    tileX: 16,
-    tileY: 15,
     aliases: ['cueva electrorroca'],
   },
   {
@@ -390,7 +329,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 2,
     my: 8,
-    chunkId: 58,
     headerId: 107,
     aliases: ['ciudad loza'],
   },
@@ -405,7 +343,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 3,
     my: 7,
-    chunkId: 61,
     headerId: 337,
     aliases: ['ruta 7'],
   },
@@ -421,7 +358,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 5,
     my: 5,
-    chunkId: 66,
     headerId: 113,
     aliases: ['ciudad teja', 'monte tuerca', 'torre duodraco'],
   },
@@ -436,7 +372,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 6,
     my: 5,
-    chunkId: 68,
     headerId: 345,
     aliases: ['ruta 8'],
   },
@@ -452,10 +387,7 @@ const TESELIA_MAP_NODES = [
     matrixId: 135,
     mx: 1,
     my: 0,
-    chunkId: 162,
     headerId: 263,
-    tileX: 16,
-    tileY: 31,
     aliases: ['puente tubo', 'puente progreso'],
   },
   {
@@ -469,7 +401,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 10,
     my: 5,
-    chunkId: 70,
     headerId: 348,
     aliases: ['ruta 9'],
   },
@@ -485,7 +416,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 12,
     my: 4,
-    chunkId: 74,
     headerId: 120,
     aliases: ['ciudad caolin'],
   },
@@ -500,7 +430,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 13,
     my: 3,
-    chunkId: 78,
     headerId: 355,
     aliases: ['ruta 10'],
   },
@@ -516,10 +445,7 @@ const TESELIA_MAP_NODES = [
     matrixId: 211,
     mx: 0,
     my: 0,
-    chunkId: 209,
     headerId: 138,
-    tileX: 30,
-    tileY: 17,
     aliases: ['liga pokemon', 'calle victoria'],
   },
   {
@@ -533,7 +459,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 14,
     my: 5,
-    chunkId: 72,
     headerId: 365,
     aliases: ['ruta 11', 'puente villa'],
   },
@@ -548,7 +473,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 18,
     my: 5,
-    chunkId: 81,
     headerId: 368,
     aliases: ['ruta 12'],
   },
@@ -564,7 +488,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 20,
     my: 5,
-    chunkId: 83,
     headerId: 406,
     aliases: ['pueblo ladrillo', 'boquete gigante'],
   },
@@ -576,14 +499,10 @@ const TESELIA_MAP_NODES = [
     typeLabel: 'Ruta Costera',
     x: 0.90,
     y: 0.25,
-    featuredId: 'ruta_13',
     matrixId: 0,
     mx: 21,
     my: 5,
-    chunkId: 85,
     headerId: 370,
-    tileX: 16,
-    tileY: 15,
     aliases: ['ruta 13'],
   },
   {
@@ -598,7 +517,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 22,
     my: 9,
-    chunkId: 93,
     headerId: 412,
     aliases: ['pueblo arenisca', 'bahia arenisca'],
   },
@@ -613,7 +531,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 22,
     my: 10,
-    chunkId: 95,
     headerId: 374,
     aliases: ['ruta 14'],
   },
@@ -628,7 +545,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 18,
     my: 13,
-    chunkId: 100,
     headerId: 378,
     aliases: ['ruta 15'],
   },
@@ -643,7 +559,6 @@ const TESELIA_MAP_NODES = [
     matrixId: 0,
     mx: 14,
     my: 13,
-    chunkId: 44,
     headerId: 383,
     aliases: ['ruta 16'],
   },
@@ -704,6 +619,14 @@ function normalizeStr(s) {
     .replace(/[\u0300-\u036f]/g, '');
 }
 
+function findMapNode(locationName, headerId) {
+  const name = normalizeStr(locationName);
+  const words = ' ' + name.replace(/[^a-z0-9.]+/g, ' ') + ' ';
+  return TESELIA_MAP_NODES.find((node) => headerId != null && node.headerId === headerId)
+    || TESELIA_MAP_NODES.find((node) => node.aliases?.includes(name))
+    || TESELIA_MAP_NODES.find((node) => node.aliases?.some((alias) => words.includes(' ' + alias + ' ')));
+}
+
 function drawRoundedRectPath(ctx, x, y, w, h, r) {
   const rad = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
@@ -726,14 +649,6 @@ export class SecondScreenUI {
     this.isOpen = false;
     this.activeTab = 'home';
 
-    this.worldData = null;
-    this.storyLocations = {};
-    this.featuredPlaces = [];
-    this.zonesByHeader = new Map();
-    this.matrixGrid = null;
-    this.matrixWidth = 29;
-    this.matrixHeight = 27;
-
     this.playerState = { mx: 0, my: 0, tileX: 16, tileY: 16, matrixId: 0 };
     this.currentZoneInfo = null;
     this.hoverNode = null;
@@ -751,7 +666,6 @@ export class SecondScreenUI {
     this.elDragHandle = document.getElementById('ds-drag-handle');
     this.elRomLabel = document.getElementById('ds-rom-label');
     this.elBtnClose = document.getElementById('btn-close-ds');
-    this.elBtnSettings = document.getElementById('btn-pm-settings');
     this.elBtnBackHome = document.getElementById('btn-pm-back-home');
     this.elSubviewBar = document.getElementById('pm-subview-bar');
     this.elSubviewTitle = document.getElementById('pm-subview-title');
@@ -767,7 +681,6 @@ export class SecondScreenUI {
     this.elHomeBagSub = document.getElementById('pm-home-bag-sub');
     this.elHomeDexSub = document.getElementById('pm-home-dex-sub');
     this.elObjectiveText = document.getElementById('pm-objective-text');
-    this.elBtnChooseStarter = document.getElementById('btn-pm-choose-starter');
     this.elBtnSave = document.getElementById('btn-pm-save');
     this.elBtnExit = document.getElementById('btn-pm-exit');
     this.elBtnResetSave = document.getElementById('btn-reset-save');
@@ -779,10 +692,6 @@ export class SecondScreenUI {
     this.elMapCanvas = document.getElementById('world-map-canvas');
     this.mapCtx = this.elMapCanvas ? this.elMapCanvas.getContext('2d') : null;
     this.elMapTooltip = document.getElementById('map-tooltip');
-    this.elPresets = document.getElementById('fast-travel-presets');
-    this.elReturnOverworld = document.getElementById('btn-return-overworld');
-    this.elZoneSearch = document.getElementById('zone-search-input');
-    this.elZoneResults = document.getElementById('zone-search-results');
 
     // Graphics / Settings
     this.elCtrlTod = document.getElementById('ctrl-time-of-day');
@@ -793,8 +702,6 @@ export class SecondScreenUI {
     this.elOptBuildings = document.getElementById('opt-buildings');
     this.elOptWater = document.getElementById('opt-water');
     this.elOptFog = document.getElementById('opt-fog');
-    this.elOptCollisions = document.getElementById('opt-collisions');
-    this.elOptNoclip = document.getElementById('opt-noclip');
 
     // Team / Bag / Trainer / Pokedex
     this.elTeamGrid = document.getElementById('team-grid');
@@ -804,13 +711,6 @@ export class SecondScreenUI {
     this.elTrainerWrap = document.getElementById('trainer-card-wrap');
     this.elPokedexGrid = document.getElementById('pokedex-grid');
     this.elPokedexCount = document.getElementById('pokedex-count-badge');
-
-    // Zone & Warps
-    this.elZoneMetaGrid = document.getElementById('zone-meta-grid');
-    this.elWarpsList = document.getElementById('zone-warps-list');
-    this.elWarpsCount = document.getElementById('warps-count');
-    this.elNpcsList = document.getElementById('zone-npcs-list');
-    this.elNpcsCount = document.getElementById('npcs-count');
   }
 
   _setupMapCanvasHiDpi() {
@@ -831,15 +731,9 @@ export class SecondScreenUI {
     });
     this.elBtnExit?.addEventListener('click', () => this.close());
     this.elBtnBackHome?.addEventListener('click', () => this.setTab('home'));
-    this.elBtnSettings?.addEventListener('click', () => this.setTab('graphics'));
 
     this.elBtnSave?.addEventListener('click', () => {
       this.callbacks.onSave?.();
-    });
-
-    this.elBtnChooseStarter?.addEventListener('click', () => {
-      this.close();
-      this.callbacks.onChooseStarterPrompt?.();
     });
 
     this.elBtnResetSave?.addEventListener('click', () => {
@@ -882,30 +776,13 @@ export class SecondScreenUI {
     this.elOptFog?.addEventListener('change', () => {
       this.callbacks.onSettingsChange?.({ enableFog: this.elOptFog.checked });
     });
-    this.elOptCollisions?.addEventListener('change', () => {
-      this.callbacks.onSettingsChange?.({ showCollisionOverlay: this.elOptCollisions.checked });
-    });
-    this.elOptNoclip?.addEventListener('change', () => {
-      this.callbacks.onNoclipChange?.(this.elOptNoclip.checked);
-    });
-
-    this.elReturnOverworld?.addEventListener('click', () => {
-      this.callbacks.onReturnOverworld?.();
-    });
-
-    this.elZoneSearch?.addEventListener('input', () => {
-      this._renderZoneSearchList(this.elZoneSearch.value);
-    });
-
     if (this.elMapCanvas) {
       this.elMapCanvas.addEventListener('mousemove', (e) => this._onMapMouseMove(e));
       this.elMapCanvas.addEventListener('mouseleave', () => {
         this.hoverNode = null;
-        this.elMapCanvas.style.cursor = 'default';
         this.elMapTooltip?.classList.add('hidden');
         this.drawWorldMap();
       });
-      this.elMapCanvas.addEventListener('click', (e) => this._onMapClick(e));
     }
   }
 
@@ -1059,10 +936,6 @@ export class SecondScreenUI {
     if (this.elObjectiveText) {
       this.elObjectiveText.textContent = this.story.getObjective();
     }
-    if (this.elBtnChooseStarter) {
-      this.elBtnChooseStarter.classList.toggle('hidden', Boolean(st.flags.receivedStarter));
-    }
-
     if (this.activeTab === 'team') this._renderTeamSubview();
     if (this.activeTab === 'bag') this._renderBagSubview();
     if (this.activeTab === 'trainer') this._renderTrainerSubview();
@@ -1071,216 +944,10 @@ export class SecondScreenUI {
 
   setRomInfo(statusData) {
     if (!statusData) return;
-    if (statusData.story_locations && typeof statusData.story_locations === 'object') {
-      this.storyLocations = statusData.story_locations;
-    }
-    if (Array.isArray(statusData.featured_places) && statusData.featured_places.length > 0) {
-      this.featuredPlaces = statusData.featured_places;
-      if (this.worldData) {
-        this._buildFastTravelPresets();
-      }
-    }
     if (!this.elRomLabel) return;
     const title = statusData.rom_title || statusData.title || 'Pokémon NDS';
     const code = statusData.game_code || statusData.code || '';
     this.elRomLabel.textContent = code ? `${title} (${code})` : title;
-  }
-
-  setWorldData(worldData) {
-    this.worldData = worldData;
-    this.zonesByHeader.clear();
-
-    const zones = worldData?.zones || [];
-    for (const z of zones) {
-      const hid = z.header_id ?? z.id;
-      if (hid !== undefined && hid !== null) {
-        this.zonesByHeader.set(hid, z);
-      }
-    }
-
-    const mat = worldData?.matrix || worldData?.matrix0 || worldData || {};
-    this.matrixWidth = mat.width || worldData?.width || 29;
-    this.matrixHeight = mat.height || worldData?.height || 27;
-
-    this.matrixGrid = Array.from({ length: this.matrixHeight }, () =>
-      new Array(this.matrixWidth).fill(null)
-    );
-
-    const rawCells = Array.isArray(mat.cells)
-      ? mat.cells
-      : Array.isArray(worldData?.cells)
-        ? worldData.cells
-        : null;
-
-    if (rawCells) {
-      if (Array.isArray(rawCells[0])) {
-        this.matrixGrid = rawCells;
-      } else {
-        for (const c of rawCells) {
-          if (c && typeof c.x === 'number' && typeof c.y === 'number') {
-            if (c.y >= 0 && c.y < this.matrixHeight && c.x >= 0 && c.x < this.matrixWidth) {
-              this.matrixGrid[c.y][c.x] = c;
-            }
-          }
-        }
-      }
-    }
-
-    this._buildFastTravelPresets();
-    this._renderZoneSearchList('');
-    this.drawWorldMap();
-  }
-
-  _getCellInfo(mx, my) {
-    if (!this.matrixGrid || my < 0 || my >= this.matrixHeight || mx < 0 || mx >= this.matrixWidth) {
-      return null;
-    }
-    const row = this.matrixGrid[my];
-    if (!row) return null;
-    const raw = row[mx];
-    if (raw === null || raw === undefined || raw === -1 || raw === 65535) return null;
-
-    if (typeof raw === 'number') {
-      const headerRow = this.worldData?.matrix?.headers?.[my] || this.worldData?.headers?.[my];
-      const headerId = headerRow ? headerRow[mx] : null;
-      const zone = headerId !== null && headerId !== undefined ? this.zonesByHeader.get(headerId) : null;
-      return {
-        mx,
-        my,
-        chunkId: raw,
-        headerId,
-        name: zone?.location_name || zone?.name || `Chunk #${raw}`,
-        category: zone?.category || 'overworld',
-      };
-    }
-
-    const chunkId = raw.chunk_id ?? raw.chunkId ?? raw.map_id ?? raw.id;
-    if (chunkId === null || chunkId === undefined || chunkId < 0 || chunkId === 65535) return null;
-    const headerId = raw.header_id ?? raw.headerId ?? null;
-    const zone = headerId !== null ? this.zonesByHeader.get(headerId) : null;
-    return {
-      mx,
-      my,
-      chunkId,
-      headerId,
-      name: raw.location_name || raw.name || zone?.location_name || zone?.name || `Chunk #${chunkId}`,
-      category: raw.category || zone?.category || 'overworld',
-    };
-  }
-
-  _buildFastTravelPresets() {
-    if (!this.elPresets) return;
-    this.elPresets.innerHTML = '';
-
-    if (Array.isArray(this.featuredPlaces) && this.featuredPlaces.length > 0) {
-      for (const fp of this.featuredPlaces) {
-        const label = fp.name || fp.location_name || 'Destino';
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'preset-btn';
-        btn.textContent = label;
-        btn.title = `Teletransportar a ${label}`;
-        btn.addEventListener('click', () => {
-          this.callbacks.onFastTravel?.({
-            label,
-            name: label,
-            matrixId: fp.matrix_id ?? 0,
-            mx: fp.mx ?? fp.matrix_x ?? 0,
-            my: fp.my ?? fp.matrix_y ?? 0,
-            tileX: fp.tile_x ?? 16,
-            tileY: fp.tile_y ?? 16,
-            chunkId: fp.chunk_id ?? null,
-            headerId: fp.header_id ?? null,
-          });
-        });
-        this.elPresets.appendChild(btn);
-      }
-      return;
-    }
-
-    const found = [];
-    const seen = new Set();
-    for (const targetName of FAST_TRAVEL_TARGETS) {
-      const normTarget = normalizeStr(targetName);
-      let match = null;
-      for (let y = 0; y < this.matrixHeight && !match; y++) {
-        for (let x = 0; x < this.matrixWidth && !match; x++) {
-          const cell = this._getCellInfo(x, y);
-          if (cell && normalizeStr(cell.name).includes(normTarget)) {
-            match = {
-              label: targetName,
-              matrixId: 0,
-              mx: x,
-              my: y,
-              chunkId: cell.chunkId,
-              headerId: cell.headerId,
-              name: cell.name,
-            };
-          }
-        }
-      }
-      if (match && !seen.has(match.label)) {
-        seen.add(match.label);
-        found.push(match);
-      }
-    }
-
-    for (const item of found) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'preset-btn';
-      btn.textContent = item.label;
-      btn.addEventListener('click', () => this.callbacks.onFastTravel?.(item));
-      this.elPresets.appendChild(btn);
-    }
-  }
-
-  _renderZoneSearchList(query) {
-    if (!this.elZoneResults) return;
-    const zones = this.worldData?.zones || [];
-    const normQ = normalizeStr(query.trim());
-
-    const filtered = [];
-    for (const z of zones) {
-      const name = z.location_name || z.name || `Zona #${z.header_id ?? z.id}`;
-      if (normQ && !normalizeStr(name).includes(normQ) && !String(z.header_id ?? z.id).includes(normQ)) {
-        continue;
-      }
-      filtered.push(z);
-      if (filtered.length >= 60) break;
-    }
-
-    if (filtered.length === 0) {
-      this.elZoneResults.innerHTML = '<div class="empty-state">Sin zonas coincidentes</div>';
-      return;
-    }
-
-    const frag = document.createDocumentFragment();
-    for (const z of filtered) {
-      const name = z.location_name || z.name || `Zona #${z.header_id ?? z.id}`;
-      const matId = z.matrix_id ?? 0;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'zone-item-btn';
-      btn.innerHTML = `
-        <span class="zone-item-name">${escapeHtml(name)}</span>
-        <span class="zone-item-meta mono">M${matId}</span>
-      `;
-      btn.addEventListener('click', () => {
-        this.callbacks.onFastTravel?.({
-          matrixId: matId,
-          headerId: z.header_id ?? z.id ?? null,
-          chunkId: z.chunk_id ?? z.first_chunk_id ?? null,
-          mx: z.mx ?? null,
-          my: z.my ?? null,
-          name,
-          zone: z,
-        });
-      });
-      frag.appendChild(btn);
-    }
-    this.elZoneResults.innerHTML = '';
-    this.elZoneResults.appendChild(frag);
   }
 
   updatePlayerState(playerState, zoneInfo) {
@@ -1306,13 +973,8 @@ export class SecondScreenUI {
       this.currentZoneInfo = zoneInfo;
 
       const inInterior = (zoneInfo.matrixId ?? 0) !== 0;
-      this.elReturnOverworld?.classList.toggle('hidden', !inInterior);
       if (this.elLocationName) this.elLocationName.textContent = zoneInfo.locationName || 'Teselia';
       if (this.elLocationScope) this.elLocationScope.textContent = inInterior ? 'Interior' : 'Exterior';
-
-      if (zoneChanged) {
-        this._renderZoneTab(zoneInfo);
-      }
     }
 
     if (this.isOpen && this.activeTab === 'map' && (posChanged || zoneChanged)) {
@@ -1320,7 +982,7 @@ export class SecondScreenUI {
     }
   }
 
-  syncSettings(settings, noclip = false) {
+  syncSettings(settings) {
     if (!settings) return;
     const seasonNames = { spring: 'Primavera', summer: 'Verano', autumn: 'Otoño', winter: 'Invierno' };
     this.seasonLabel = seasonNames[settings.season] || 'Primavera';
@@ -1347,8 +1009,6 @@ export class SecondScreenUI {
     if (this.elOptBuildings && settings.showBuildings !== undefined) this.elOptBuildings.checked = Boolean(settings.showBuildings);
     if (this.elOptWater && settings.animatedWater !== undefined) this.elOptWater.checked = Boolean(settings.animatedWater);
     if (this.elOptFog && settings.enableFog !== undefined) this.elOptFog.checked = Boolean(settings.enableFog);
-    if (this.elOptCollisions && settings.showCollisionOverlay !== undefined) this.elOptCollisions.checked = Boolean(settings.showCollisionOverlay);
-    if (this.elOptNoclip) this.elOptNoclip.checked = Boolean(noclip);
   }
 
   setTeamData(sampleData) {
@@ -1452,7 +1112,7 @@ export class SecondScreenUI {
       { key: 'superPotion', name: 'Superpoción', desc: 'Restaura 50 PS a un Pokémon herido.', qty: bag.superPotion || 0, usable: true },
       { key: 'pokedex', name: 'Pokédex', desc: 'Enciclopedia electrónica de Teselia.', qty: bag.pokedex ? 1 : 0, keyItem: true },
       { key: 'runningShoes', name: 'Deportivas', desc: 'Mantén Shift para correr más rápido.', qty: 1, keyItem: true },
-      { key: 'townMap', name: 'Mapa de Teselia', desc: 'Permite consultar zonas y hacer Viaje Rápido.', qty: 1, keyItem: true },
+      { key: 'townMap', name: 'Mapa de Teselia', desc: 'Muestra tu ubicación y las rutas de Teselia.', qty: 1, keyItem: true },
     ];
 
     const frag = document.createDocumentFragment();
@@ -1572,194 +1232,32 @@ export class SecondScreenUI {
       .join('');
   }
 
-  _renderZoneTab(zoneInfo) {
-    if (!zoneInfo) return;
-    const warps = zoneInfo.warps || [];
-    const npcs = zoneInfo.npcs || [];
-    const buildings = zoneInfo.buildings || [];
-
-    if (this.elZoneMetaGrid) {
-      const kvs = [
-        { k: 'Zona', v: zoneInfo.locationName || 'Desconocida' },
-        { k: 'Chunk', v: zoneInfo.chunkId !== null && zoneInfo.chunkId !== undefined ? `#${zoneInfo.chunkId}` : 'N/A' },
-        { k: 'Matriz', v: `Matrix ${zoneInfo.matrixId ?? 0}` },
-        { k: 'Celda', v: `(${zoneInfo.mx ?? 0}, ${zoneInfo.my ?? 0})` },
-        { k: 'Header ID', v: zoneInfo.headerId !== null && zoneInfo.headerId !== undefined ? `#${zoneInfo.headerId}` : 'N/A' },
-        { k: 'Edificios', v: `${buildings.length}` },
-        { k: 'Warps', v: `${warps.length}` },
-        { k: 'NPCs', v: `${npcs.length}` },
-      ];
-      this.elZoneMetaGrid.innerHTML = kvs
-        .map(
-          (item) => `
-          <div class="meta-kv">
-            <div class="meta-k">${escapeHtml(item.k)}</div>
-            <div class="meta-v mono" title="${escapeHtml(item.v)}">${escapeHtml(item.v)}</div>
-          </div>`
-        )
-        .join('');
-    }
-
-    if (this.elWarpsCount) this.elWarpsCount.textContent = String(warps.length);
-    if (this.elWarpsList) {
-      if (!warps.length) {
-        this.elWarpsList.innerHTML = '<div class="empty-state">No hay warps registrados en esta zona.</div>';
-      } else {
-        const frag = document.createDocumentFragment();
-        warps.forEach((w, idx) => {
-          const destHeader = w.dest_header_id ?? w.dest_header ?? w.dest_map ?? w.target_header;
-          const destZone = destHeader !== undefined && destHeader !== null ? this.zonesByHeader.get(destHeader) : null;
-          const destName =
-            w.dest_location_name ||
-            w.dest_name ||
-            destZone?.location_name ||
-            destZone?.name ||
-            (destHeader !== undefined ? `Zona #${destHeader}` : `Warp #${idx + 1}`);
-          const wx = w.local_x ?? w.x ?? w.tile_x ?? '?';
-          const wy = w.local_y ?? w.y ?? w.z ?? w.tile_y ?? '?';
-          const destMat = w.dest_matrix_id ?? destZone?.matrix_id ?? '?';
-
-          const row = document.createElement('div');
-          row.className = 'entity-row';
-          row.innerHTML = `
-            <div class="entity-main">
-              <span class="entity-title">${escapeHtml(destName)}</span>
-              <span class="entity-sub mono">Tile (${wx}, ${wy}) · M${destMat} · H#${destHeader ?? '?'}</span>
-            </div>
-            <button type="button" class="warp-enter-btn">Entrar</button>
-          `;
-          row.querySelector('.warp-enter-btn')?.addEventListener('click', () => {
-            this.callbacks.onWarp?.(w);
-          });
-          frag.appendChild(row);
-        });
-        this.elWarpsList.innerHTML = '';
-        this.elWarpsList.appendChild(frag);
-      }
-    }
-
-    if (this.elNpcsCount) this.elNpcsCount.textContent = String(npcs.length);
-    if (this.elNpcsList) {
-      if (!npcs.length) {
-        this.elNpcsList.innerHTML = '<div class="empty-state">No hay NPCs registrados en esta zona.</div>';
-      } else {
-        const frag = document.createDocumentFragment();
-        npcs.forEach((npc, idx) => {
-          const nx = npc.local_x ?? npc.x ?? npc.tile_x ?? '?';
-          const ny = npc.local_y ?? npc.y ?? npc.z ?? npc.tile_y ?? '?';
-          const spriteId = npc.sprite_id ?? npc.overworld_id ?? npc.gfx_id ?? '?';
-          const facing = npc.facing ?? npc.direction ?? 'south';
-          const row = document.createElement('div');
-          row.className = 'entity-row';
-          row.innerHTML = `
-            <div class="entity-main">
-              <span class="entity-title">Personaje #${npc.id ?? idx + 1} · Sprite ${escapeHtml(spriteId)}</span>
-              <span class="entity-sub mono">Tile (${nx}, ${ny}) · Dir: ${escapeHtml(facing)}</span>
-            </div>
-          `;
-          frag.appendChild(row);
-        });
-        this.elNpcsList.innerHTML = '';
-        this.elNpcsList.appendChild(frag);
-      }
-    }
-  }
-
-  /* ========================================================================
-     Clean, Natural, Connected Stylized Teselia (Unova) World Map
-     ======================================================================== */
   _resolveCurrentPlayerNodeId() {
-    const locName = normalizeStr(this.currentZoneInfo?.locationName || '');
-    if (locName) {
-      for (const node of TESELIA_MAP_NODES) {
-        if (node.aliases?.some((a) => locName.includes(a))) {
-          return node.id;
-        }
+    const zone = this.currentZoneInfo;
+    if (!zone) return null;
+    const currentNode = findMapNode(zone.locationName, zone.headerId);
+    if (currentNode) return currentNode.id;
+
+    if (zone.matrixId !== 0) {
+      for (const warp of zone.warps || []) {
+        if (warp.dest_matrix_id !== 0 || warp.dest_chunk_id == null) continue;
+        const exterior = findMapNode(warp.dest_location_name, warp.dest_header_id);
+        if (exterior) return exterior.id;
+      }
+      return null;
+    }
+
+    let nearest = null;
+    let nearestDistance = 3.5;
+    for (const node of TESELIA_MAP_NODES) {
+      if (node.matrixId !== 0 || typeof node.mx !== 'number') continue;
+      const distance = Math.hypot(node.mx - this.playerState.mx, node.my - this.playerState.my);
+      if (distance <= nearestDistance) {
+        nearestDistance = distance;
+        nearest = node;
       }
     }
-    if ((this.playerState.matrixId ?? 0) === 0) {
-      let bestId = null;
-      let bestDist = Infinity;
-      for (const node of TESELIA_MAP_NODES) {
-        if (node.matrixId !== 0 || typeof node.mx !== 'number') continue;
-        const d = Math.hypot(node.mx - this.playerState.mx, node.my - this.playerState.my);
-        if (d < bestDist) {
-          bestDist = d;
-          bestId = node.id;
-        }
-      }
-      if (bestDist <= 3.5) return bestId;
-    }
-    return 'pueblo_arcilla';
-  }
-
-  _resolveNodeFastTravelTarget(node) {
-    if (!node) return null;
-
-    // 1. status.story_locations
-    if (node.storyKey && this.storyLocations && this.storyLocations[node.storyKey]) {
-      const sl = this.storyLocations[node.storyKey];
-      return {
-        label: node.name,
-        name: sl.name || node.name,
-        matrixId: sl.matrix_id ?? 0,
-        mx: sl.mx ?? 0,
-        my: sl.my ?? 0,
-        tileX: sl.tile_x ?? 16,
-        tileY: sl.tile_y ?? 16,
-        chunkId: sl.chunk_id ?? null,
-        headerId: sl.header_id ?? null,
-      };
-    }
-
-    // 2. status.featured_places
-    if (node.featuredId && Array.isArray(this.featuredPlaces)) {
-      const fp = this.featuredPlaces.find((p) => p.id === node.featuredId);
-      if (fp) {
-        return {
-          label: node.name,
-          name: fp.name || node.name,
-          matrixId: fp.matrix_id ?? 0,
-          mx: fp.mx ?? fp.matrix_x ?? 0,
-          my: fp.my ?? fp.matrix_y ?? 0,
-          tileX: fp.tile_x ?? 16,
-          tileY: fp.tile_y ?? 16,
-          chunkId: fp.chunk_id ?? null,
-          headerId: fp.header_id ?? null,
-        };
-      }
-    }
-
-    // 3. worldData.zones / matrix0 lookup
-    if (node.matrixId === 0 && this.matrixGrid) {
-      const cell = this._getCellInfo(node.mx, node.my);
-      if (cell) {
-        return {
-          label: node.name,
-          name: node.name,
-          matrixId: 0,
-          mx: cell.mx,
-          my: cell.my,
-          chunkId: cell.chunkId,
-          headerId: cell.headerId ?? node.headerId,
-          tileX: node.tileX ?? null,
-          tileY: node.tileY ?? null,
-        };
-      }
-    }
-
-    const zone = node.headerId !== undefined ? this.zonesByHeader.get(node.headerId) : null;
-    return {
-      label: node.name,
-      name: node.name,
-      matrixId: zone?.matrix_id ?? node.matrixId ?? 0,
-      mx: zone?.mx ?? node.mx ?? 0,
-      my: zone?.my ?? node.my ?? 0,
-      chunkId: zone?.chunk_id ?? node.chunkId ?? null,
-      headerId: zone?.header_id ?? node.headerId ?? null,
-      tileX: node.tileX ?? null,
-      tileY: node.tileY ?? null,
-    };
+    return nearest?.id ?? null;
   }
 
   _drawUnovaBackdrop(ctx, w, h) {
@@ -2128,9 +1626,10 @@ export class SecondScreenUI {
 
   _eventToMapPos(e) {
     const rect = this.elMapCanvas.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * MAP_WIDTH;
-    const y = ((e.clientY - rect.top) / Math.max(1, rect.height)) * MAP_HEIGHT;
-    return { x, y };
+    const scale = Math.min(rect.width / MAP_WIDTH, rect.height / MAP_HEIGHT) || 1;
+    const left = rect.left + (rect.width - MAP_WIDTH * scale) / 2;
+    const top = rect.top + (rect.height - MAP_HEIGHT * scale) / 2;
+    return { x: (e.clientX - left) / scale, y: (e.clientY - top) / scale };
   }
 
   _hitTestMapNode(x, y) {
@@ -2154,16 +1653,15 @@ export class SecondScreenUI {
     const { x, y } = this._eventToMapPos(e);
     const node = this._hitTestMapNode(x, y);
     this.hoverNode = node;
-    this.elMapCanvas.style.cursor = node ? 'pointer' : 'default';
 
     if (node && this.elMapTooltip) {
       this.elMapTooltip.innerHTML = `
         <span class="map-tip-name">${escapeHtml(node.name)}</span>
-        <span class="map-tip-meta">${escapeHtml(node.typeLabel)} · Clic para viajar</span>
+        <span class="map-tip-meta">${escapeHtml(node.typeLabel)}</span>
       `;
       this.elMapTooltip.classList.remove('hidden');
       const wrapRect = this.elMapCanvas.parentElement.getBoundingClientRect();
-      const left = Math.min(wrapRect.width - 195, Math.max(8, e.clientX - wrapRect.left + 12));
+      const left = Math.max(8, Math.min(wrapRect.width - this.elMapTooltip.offsetWidth - 8, e.clientX - wrapRect.left + 12));
       const top = Math.max(8, e.clientY - wrapRect.top - 42);
       this.elMapTooltip.style.left = `${left}px`;
       this.elMapTooltip.style.top = `${top}px`;
@@ -2172,15 +1670,5 @@ export class SecondScreenUI {
     }
 
     this.drawWorldMap();
-  }
-
-  _onMapClick(e) {
-    const { x, y } = this._eventToMapPos(e);
-    const node = this._hitTestMapNode(x, y);
-    if (!node) return;
-    const dest = this._resolveNodeFastTravelTarget(node);
-    if (dest) {
-      this.callbacks.onFastTravel?.(dest);
-    }
   }
 }

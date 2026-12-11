@@ -61,13 +61,14 @@ export class WorldStreamer {
 
     this.worldData = null;
     this.activeMatrixId = 0;
+    this.activeHeaderId = null;
     this.activeMatrix = null; // { matrix_id, width, height, cells, cellMap }
 
     this.matrixCache = new Map(); // matrixId -> normalized matrix object
     this.zonesByHeader = new Map(); // header_id -> zone
     this.chunkToMatrix0Cell = new Map(); // chunk_id -> { x, y, cell }
 
-    // Strict LRU caches for parsed API payloads (prevents unbounded RAM growth across fast-travels)
+    // Strict LRU caches for parsed API payloads shared across matrix transitions.
     this.chunkDataCache = new LRUCache(options.maxChunkCache || MAX_CACHED_CHUNKS);
     this.chunkMeshCache = new LRUCache(options.maxChunkCache || MAX_CACHED_CHUNKS);
     this.buildingMeshCache = new LRUCache(options.maxBuildingCache || MAX_CACHED_BUILDINGS);
@@ -213,6 +214,7 @@ export class WorldStreamer {
     }
 
     this.activeMatrixId = 0;
+    this.activeHeaderId = null;
     this.activeMatrix = m0;
     return worldData;
   }
@@ -256,6 +258,12 @@ export class WorldStreamer {
   getMatrixCell(mx, my) {
     if (!this.activeMatrix) return null;
     return this.activeMatrix.cellMap.get(`${mx},${my}`) || null;
+  }
+
+  getHeaderIdAtMatrix(mx, my) {
+    return this.getChunkAtMatrix(mx, my)?.data?.events?.header_id
+      ?? this.getMatrixCell(mx, my)?.header_id
+      ?? this.activeHeaderId;
   }
 
   findMatrixCellForChunk(chunkId) {
@@ -334,20 +342,9 @@ export class WorldStreamer {
     const ch = this.getChunkAtMatrix(mx, my);
     const cell = this.getMatrixCell(mx, my);
 
-    const header =
-      (ch && ch.data && Array.isArray(ch.data.headers) && ch.data.headers[0]) ||
-      (cell && cell.header_id != null ? this.zonesByHeader.get(cell.header_id) : null) ||
-      null;
-
-    const locationName =
-      (cell && cell.location_name) ||
-      (header && header.location_name) ||
-      (ch && ch.cell && ch.cell.location_name) ||
-      'Teselia';
-
-    const headerId =
-      (cell && cell.header_id != null ? cell.header_id : null) ??
-      (header && header.header_id != null ? header.header_id : null);
+    const headerId = this.getHeaderIdAtMatrix(mx, my);
+    const header = this.getZoneByHeader(headerId);
+    const locationName = header?.location_name || cell?.location_name || 'Teselia';
 
     const events = (ch && ch.events) || { warps: [], npcs: [], triggers: [] };
 
@@ -360,7 +357,7 @@ export class WorldStreamer {
       my,
       tileX,
       tileY,
-      category: (cell && cell.category) || (header && header.category) || (this.activeMatrixId === 0 ? 'Exterior' : 'Interior'),
+      category: header?.category || cell?.category || (this.activeMatrixId === 0 ? 'Exterior' : 'Interior'),
       warps: events.warps || [],
       npcs: events.npcs || [],
       triggers: events.triggers || [],
@@ -369,7 +366,7 @@ export class WorldStreamer {
   }
 
   /**
-   * Find a safe walkable tile inside a loaded (or cached) chunk for spawning or fast travel.
+   * Find a safe walkable tile inside a loaded (or cached) chunk for spawning.
    */
   async findWalkableTile(chunkId) {
     let data = null;
@@ -439,7 +436,7 @@ export class WorldStreamer {
    * Switch to a specific matrix (0 = Unova overworld, >0 = interior/cave/gym).
    * Preserves LRU caches so returning to Matrix 0 is instantaneous.
    */
-  async loadMatrix(matrixId, focusMx = 0, focusMy = 0) {
+  async loadMatrix(matrixId, focusMx = 0, focusMy = 0, overrideHeaderId = null) {
     let matrix = this.matrixCache.get(matrixId);
     if (!matrix) {
       const res = await fetch(`/api/matrix/${matrixId}`);
@@ -451,6 +448,15 @@ export class WorldStreamer {
       this.matrixCache.set(matrixId, matrix);
     }
 
+    // Cells with their own headers identify themselves. Shared interiors use the entry warp's header.
+    const isInterior = matrixId !== 0;
+    const activeHeaderId = isInterior ? overrideHeaderId : null;
+    const focusCell = matrix.cellMap.get(`${focusMx},${focusMy}`);
+    if (focusCell?.chunk_id == null) {
+      throw new Error(`No destination chunk in matrix ${matrixId} at (${focusMx},${focusMy})`);
+    }
+    await this._fetchCellResources(focusCell, activeHeaderId, isInterior);
+
     // Unload currently active chunks from scene (they stay in LRU cache)
     for (const [key, ch] of this.activeChunks.entries()) {
       this.activeChunks.delete(key);
@@ -458,6 +464,7 @@ export class WorldStreamer {
     }
 
     this.activeMatrixId = matrixId;
+    this.activeHeaderId = activeHeaderId;
     this.activeMatrix = matrix;
     this._focusMx = null;
     this._focusMy = null;
@@ -491,6 +498,7 @@ export class WorldStreamer {
     };
 
     this.activeMatrixId = syntheticMatrixId;
+    this.activeHeaderId = null;
     this.activeMatrix = this._normalizeMatrix({
       matrix_id: syntheticMatrixId,
       width: 1,
@@ -576,7 +584,7 @@ export class WorldStreamer {
     if (cell && cell.texture_id != null) {
       return cell.texture_id;
     }
-    if (isInterior || this.activeMatrixId !== 0) {
+    if (isInterior) {
       return null;
     }
     const m0 = this.matrixCache.get(0) || this.activeMatrix;
@@ -600,11 +608,21 @@ export class WorldStreamer {
     return bestTexId;
   }
 
+  _fetchCellResources(cell, activeHeaderId, isInterior) {
+    const { x: mx, y: my, chunk_id: chunkId } = cell;
+    const headerId = cell.header_id ?? activeHeaderId;
+    const textureId = this.getZoneByHeader(headerId)?.texture_id
+      ?? this._resolveCellTextureId(mx, my, cell, isInterior);
+    return Promise.all([
+      this._fetchChunkData(chunkId, headerId, mx, my),
+      this._fetchChunkMesh3d(chunkId, textureId),
+    ]);
+  }
+
   async _ensureChunkLoaded(mx, my, cell, isInterior) {
     const matrixId = this.activeMatrixId;
     const key = `m${matrixId}_${mx}_${my}`;
     const chunkId = cell.chunk_id;
-    const textureId = this._resolveCellTextureId(mx, my, cell, isInterior);
 
     if (this.activeChunks.has(key)) {
       return this.activeChunks.get(key);
@@ -641,10 +659,7 @@ export class WorldStreamer {
     this.activeChunks.set(key, entry);
 
     try {
-      const [chunkData, mesh3d] = await Promise.all([
-        this._fetchChunkData(chunkId, cell.header_id, mx, my),
-        this._fetchChunkMesh3d(chunkId, textureId),
-      ]);
+      const [chunkData, mesh3d] = await this._fetchCellResources(cell, this.activeHeaderId, isInterior);
 
       // Check if chunk was evicted while fetching
       if (this.activeChunks.get(key) !== entry) {

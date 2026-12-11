@@ -931,7 +931,6 @@ export class CharacterSystem {
       playerState &&
         playerState.isRunning &&
         playerState.isMoving &&
-        !playerState.noclip &&
         !playerState.isJumping
     );
 

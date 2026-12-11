@@ -28,7 +28,7 @@ const FALLBACK_OUTDOOR_DIALOGUES = [
   () => 'Si mantienes pulsado Shift mientras caminas, correrás mucho más rápido con tus Deportivas.',
   () => 'Al caer el sol, las farolas y ventanas iluminan todos los rincones de Teselia.',
   (zone) => `Dicen que los entrenadores más atentos descubren caminos secretos explorando ${zone}.`,
-  () => 'Recuerda pulsar Tab cuando quieras consultar el mapa de Teselia o hacer viaje rápido.',
+  () => 'Pulsa Tab cuando quieras consultar el mapa de Teselia.',
   () => '¡Cuidado si te adentras en la hierba alta sin haber curado antes a tu equipo!',
 ];
 
@@ -174,7 +174,7 @@ export class NpcManager {
   constructor(streamer) {
     this.streamer = streamer;
     this.npcs = new Map(); // npcKey -> live npc sim record
-    this._syncedChunkIds = new Map(); // chunkKey -> chunkId
+    this._syncedChunks = new Map();
     this._occupancy = new Map(); // "mx:my:tx:ty:elevBand" -> NpcRecord[]
     this._bucketPool = [];
     this._activeBuckets = [];
@@ -199,7 +199,7 @@ export class NpcManager {
 
   clear() {
     this.npcs.clear();
-    this._syncedChunkIds.clear();
+    this._syncedChunks.clear();
     this._clearOccupancy();
     this._renderStates.length = 0;
   }
@@ -217,19 +217,13 @@ export class NpcManager {
     const activeKeys = new Set();
 
     for (const chunk of activeChunks) {
-      if (!chunk || (!chunk.ready && !chunk.events)) continue;
+      if (!chunk?.ready) continue;
       activeKeys.add(chunk.key);
 
-      const prevChunkId = this._syncedChunkIds.get(chunk.key);
-      if (prevChunkId !== undefined && prevChunkId === chunk.chunkId) {
-        continue;
-      }
-
-      // If chunkId changed at same key, remove stale NPCs for that chunkKey first
-      if (prevChunkId !== undefined) {
-        this._removeNpcsForChunkKey(chunk.key);
-      }
-      this._syncedChunkIds.set(chunk.key, chunk.chunkId);
+      const previous = this._syncedChunks.get(chunk.key);
+      if (previous === chunk) continue;
+      if (previous) this._removeNpcsForChunkKey(chunk.key);
+      this._syncedChunks.set(chunk.key, chunk);
 
       const rawNpcs = chunk.events && Array.isArray(chunk.events.npcs) ? chunk.events.npcs : [];
       for (let idx = 0; idx < rawNpcs.length; idx++) {
@@ -347,10 +341,10 @@ export class NpcManager {
     }
 
     // Evict NPCs whose chunks left the active window
-    for (const [chunkKey] of this._syncedChunkIds.entries()) {
+    for (const chunkKey of this._syncedChunks.keys()) {
       if (!activeKeys.has(chunkKey)) {
         this._removeNpcsForChunkKey(chunkKey);
-        this._syncedChunkIds.delete(chunkKey);
+        this._syncedChunks.delete(chunkKey);
       }
     }
 
@@ -429,6 +423,16 @@ export class NpcManager {
     return false;
   }
 
+  clearDoorway(mx, my, tx, ty, worldY, moveDir, playerState) {
+    const npc = this._findNpcAtTile(mx, my, tx, ty, worldY, getElevBand(worldY));
+    if (!npc || npc.isMoving || npc.dialoguePauseTimer > 0) return;
+
+    const sidesteps = DIR_DELTAS[moveDir].dx === 0 ? ['west', 'east'] : ['north', 'south'];
+    for (const side of sidesteps) {
+      if (this._tryStartNpcStep(npc, side, 0, playerState)) return;
+    }
+  }
+
   _isTileWalkableForNpc(mx, my, tx, ty, currentY) {
     const cell = this.streamer.getMatrixCell(mx, my);
     if (!cell || cell.chunk_id === null || cell.chunk_id === undefined) {
@@ -465,7 +469,7 @@ export class NpcManager {
   }
 
   _isBlockedByPlayer(mx, my, tx, ty, targetY, playerState) {
-    if (!playerState || playerState.noclip) return false;
+    if (!playerState) return false;
     const py = playerState.y || 0;
     if (Math.abs(py - targetY) >= 12.0) return false;
     return (

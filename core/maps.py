@@ -24,6 +24,12 @@ LOCATION_NAMES_BANK = 89
 MAP_HEADER_SIZE = 48
 _INVALID_ID = 0xFFFFFFFF
 
+# Collision corrections for holes in the Spanish White interior geometry.
+_IRAS_FLOOR_GAPS = {
+    489: {(4, 1), (7, 1), (10, 1)},
+    515: {(12, 2), (12, 3)},
+}
+
 _WALKABLE_COLLISION_LOW = frozenset(
     {0x00, 0x02, 0x08, 0x0C, 0x10, 0x24, 0x40, 0x44, 0x80, 0x84, 0x88, 0x8C, 0xC0}
 )
@@ -940,6 +946,7 @@ class MapsStore:
                     editable = True
                     trailing_bytes = len(sec1) - grid_end
                     heightmap = self._compute_chunk_heightmap(chunk_id, raw, offsets, width, height)
+                    floor_gaps = _IRAS_FLOOR_GAPS.get(chunk_id, ()) if self.rom.game_code == "IRAS" else ()
                     tiles = []
                     for y in range(height):
                         row_off = y * width
@@ -948,6 +955,8 @@ class MapsStore:
                             flags, elevation, behavior, collision = struct.unpack_from(
                                 "<4H", sec1, off
                             )
+                            if (x, y) in floor_gaps:
+                                collision |= 0x01
                             tiles.append(
                                 {
                                     "x": x,

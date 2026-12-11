@@ -236,6 +236,85 @@ class RunnerApiTestCase(unittest.TestCase):
             urlopen(f"{self.base_url}/api/does_not_exist", timeout=5)
         self.assertEqual(ctx.exception.code, 404)
 
+    def test_10_native_doorway_round_trips(self) -> None:
+        # Each endpoint is (chunk, header, matrix, mx, my, tile_x, tile_y, arrival facing).
+        doorways = (
+            ((505, 391, 40, 0, 0, 9, 2, "west"), (504, 390, 39, 0, 0, 2, 2, "east")),
+            ((504, 390, 39, 0, 0, 5, 10, "north"), (0, 389, 0, 24, 23, 14, 12, "south")),
+            ((502, 392, 37, 0, 0, 5, 10, "north"), (0, 389, 0, 24, 23, 8, 21, "south")),
+            ((500, 394, 35, 0, 0, 5, 10, "north"), (0, 389, 0, 24, 23, 19, 21, "south")),
+            ((506, 396, 42, 0, 0, 3, 11, "north"), (0, 389, 0, 24, 23, 9, 4, "south")),
+            ((514, 320, 50, 0, 0, 15, 4, "west"), (5, 397, 0, 24, 20, 0, 7, "east")),
+            ((514, 320, 50, 0, 0, 1, 4, "east"), (6, 319, 0, 23, 20, 25, 7, "west")),
+            ((514, 318, 50, 0, 0, 15, 4, "west"), (1, 317, 0, 23, 23, 6, 11, "east")),
+            ((514, 318, 50, 0, 0, 1, 4, "east"), (23, 423, 0, 22, 23, 31, 11, "west")),
+            ((489, 398, 13, 0, 0, 6, 19, "north"), (5, 397, 0, 24, 20, 28, 17, "south")),
+            ((490, 399, 26, 0, 0, 6, 10, "north"), (5, 397, 0, 24, 20, 3, 20, "south")),
+            ((490, 401, 26, 0, 0, 6, 10, "north"), (5, 397, 0, 24, 20, 17, 6, "south")),
+            ((490, 403, 26, 0, 0, 6, 10, "north"), (5, 397, 0, 24, 20, 9, 6, "south")),
+            ((491, 400, 27, 0, 0, 10, 2, "east"), (490, 399, 26, 0, 0, 8, 2, "west")),
+            ((491, 402, 27, 0, 0, 10, 2, "east"), (490, 401, 26, 0, 0, 8, 2, "west")),
+            ((497, 404, 32, 0, 0, 10, 2, "east"), (490, 403, 26, 0, 0, 8, 2, "west")),
+            ((489, 8, 13, 0, 0, 6, 19, "north"), (10, 6, 0, 24, 18, 13, 11, "south")),
+            ((490, 11, 26, 0, 0, 6, 10, "north"), (10, 6, 0, 24, 18, 21, 23, "west")),
+            ((490, 13, 26, 0, 0, 6, 10, "north"), (10, 6, 0, 24, 18, 6, 22, "west")),
+        )
+        chunk_events = {}
+        for first, second in doorways:
+            for source, destination in ((first, second), (second, first)):
+                chunk, header, _matrix, mx, my, x, y, _facing = source
+                with self.subTest(chunk=chunk, header=header, doorway=(x, y)):
+                    key = (chunk, header, mx, my)
+                    if key not in chunk_events:
+                        status, _, data = self._get_json(f"/api/chunk/{chunk}?header_id={header}&mx={mx}&my={my}")
+                        self.assertEqual(status, 200)
+                        chunk_events[key] = data["events"]
+                    events = chunk_events[key]
+                    self.assertEqual(events["header_id"], header)
+                    warp = next((w for w in events["warps"] if (w["local_x"], w["local_y"]) == (x, y)), None)
+                    self.assertIsNotNone(warp)
+                    self.assertEqual(
+                        (
+                            warp["dest_chunk_id"], warp["dest_header_id"], warp["dest_matrix_id"],
+                            warp["dest_matrix_x"], warp["dest_matrix_y"],
+                            warp["dest_local_x"], warp["dest_local_y"], warp["dest_facing"],
+                        ),
+                        destination,
+                    )
+
+    def test_11_shared_center_npcs_and_dialogues(self) -> None:
+        _, _, terracota = self._get_json("/api/chunk/489?header_id=398&mx=0&my=0")
+        _, _, gres = self._get_json("/api/chunk/489?header_id=8&mx=0&my=0")
+        for header, chunk in ((398, terracota), (8, gres)):
+            with self.subTest(header=header):
+                _, _, events = self._get_json(f"/api/events/{header}")
+                self.assertEqual(chunk["headers"][0]["header_id"], header)
+                self.assertEqual(chunk["events"]["header_id"], header)
+                self.assertEqual(chunk["events"]["events_id"], events["events_id"])
+                self.assertEqual(
+                    [{k: v for k, v in n.items() if k != "dialogues"} for n in chunk["events"]["npcs"]],
+                    [n for n in events["npcs"] if (n["matrix_x"], n["matrix_y"]) == (0, 0)],
+                )
+                self.assertTrue(chunk["zone_dialogues"])
+        self.assertNotEqual(terracota["zone_dialogues"], gres["zone_dialogues"])
+
+    def test_12_blocks_audited_floor_gaps(self) -> None:
+        gaps = {489: ((4, 1), (7, 1), (10, 1)), 515: ((12, 2), (12, 3))}
+        for chunk, positions in gaps.items():
+            _, _, data = self._get_json(f"/api/chunk/{chunk}")
+            tiles = {(t["x"], t["y"]): t for t in data["tiles"]}
+            for pos in positions:
+                with self.subTest(chunk=chunk, tile=pos):
+                    tile = tiles[pos]
+                    self.assertFalse(tile["walkable"])
+                    self.assertEqual(tile["tile_kind"], "blocked")
+                    self.assertEqual(tile["collision"] & 1, 1)
+
+    def test_13_rejects_unassigned_chunk_header(self) -> None:
+        with self.assertRaises(HTTPError) as ctx:
+            self._get_json("/api/chunk/489?header_id=389")
+        self.assertEqual(ctx.exception.code, 400)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
