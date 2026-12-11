@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import struct
 from typing import Any
 
@@ -93,6 +94,50 @@ def _mat4_transform_point(m: list[list[float]], x: float, y: float, z: float) ->
         x * m[0][1] + y * m[1][1] + z * m[2][1] + m[3][1],
         x * m[0][2] + y * m[1][2] + z * m[2][2] + m[3][2],
     )
+
+
+def _mat4_transform_normal(m: list[list[float]], nx: float, ny: float, nz: float) -> tuple[float, float, float]:
+    """Transform direction/normal row vector [nx, ny, nz] by upper 3x3 of NDS matrix and normalize."""
+    tx = nx * m[0][0] + ny * m[1][0] + nz * m[2][0]
+    ty = nx * m[0][1] + ny * m[1][1] + nz * m[2][1]
+    tz = nx * m[0][2] + ny * m[1][2] + nz * m[2][2]
+    length = math.sqrt(tx * tx + ty * ty + tz * tz)
+    if length < 1e-6:
+        return (0.0, 1.0, 0.0)
+    inv = 1.0 / length
+    return (round(tx * inv, 4), round(ty * inv, 4), round(tz * inv, 4))
+
+
+def _compute_face_normal(
+    pa: tuple[float, float, float],
+    pb: tuple[float, float, float],
+    pc: tuple[float, float, float],
+) -> tuple[float, float, float]:
+    """Compute unit geometric face normal for triangle (pa, pb, pc)."""
+    abx = pb[0] - pa[0]
+    aby = pb[1] - pa[1]
+    abz = pb[2] - pa[2]
+    acx = pc[0] - pa[0]
+    acy = pc[1] - pa[1]
+    acz = pc[2] - pa[2]
+    nx = aby * acz - abz * acy
+    ny = abz * acx - abx * acz
+    nz = abx * acy - aby * acx
+    length = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if length < 1e-7:
+        return (0.0, 1.0, 0.0)
+    inv = 1.0 / length
+    return (round(nx * inv, 4), round(ny * inv, 4), round(nz * inv, 4))
+
+
+def _cull_mode_name(cull_bits: int) -> str:
+    """Map NDS POLY_ATTR bits 6..7 (bit6=draw back, bit7=draw front) to WebGL cull mode string."""
+    bits = cull_bits & 0x03
+    if bits == 2:
+        return "back"   # Front surface drawn, back surface culled
+    if bits == 1:
+        return "front"  # Back surface drawn, front surface culled
+    return "none"       # Both surfaces drawn (3) or fallback (0)
 
 
 def _parse_node_matrix(buf: memoryview, off: int) -> list[list[float]]:
@@ -353,67 +398,86 @@ def _parse_materials(
 
 
 class _BatchAccumulator:
-    """Indexed triangle batch accumulator with per-batch vertex deduplication."""
+    """Indexed triangle batch accumulator with per-batch vertex & normal deduplication."""
 
     def __init__(self, material: BMD0Material) -> None:
         self.material = material
         self.positions: list[float] = []
+        self.normals: list[float] = []
         self.uvs: list[float] = []
         self.colors: list[float] = []
         self.indices: list[int] = []
+        self.has_gx_normals: bool = False
         self._vert_map: dict[tuple[float, ...], int] = {}
 
-    def _add_vertex(self, vert: tuple[float, float, float, float, float, float, float, float]) -> int:
-        idx = self._vert_map.get(vert)
+    def _add_vertex(
+        self,
+        vert: tuple[float, float, float, float, float, float, float, float],
+        normal: tuple[float, float, float],
+    ) -> int:
+        px, py, pz, u, v, r, g, b = vert
+        nx, ny, nz = normal
+        key = (px, py, pz, nx, ny, nz, u, v, r, g, b)
+        idx = self._vert_map.get(key)
         if idx is not None:
             return idx
         idx = len(self.positions) // 3
-        self._vert_map[vert] = idx
-        px, py, pz, u, v, r, g, b = vert
+        self._vert_map[key] = idx
         self.positions.extend((px, py, pz))
+        self.normals.extend((nx, ny, nz))
         self.uvs.extend((u, v))
         self.colors.extend((r, g, b))
         return idx
 
+    def _emit_tri(
+        self,
+        va: tuple[tuple[float, float, float, float, float, float, float, float], tuple[float, float, float] | None],
+        vb: tuple[tuple[float, float, float, float, float, float, float, float], tuple[float, float, float] | None],
+        vc: tuple[tuple[float, float, float, float, float, float, float, float], tuple[float, float, float] | None],
+    ) -> None:
+        v0, n0 = va
+        v1, n1 = vb
+        v2, n2 = vc
+        if n0 is None or n1 is None or n2 is None:
+            fn = _compute_face_normal((v0[0], v0[1], v0[2]), (v1[0], v1[1], v1[2]), (v2[0], v2[1], v2[2]))
+            n0 = n0 if n0 is not None else fn
+            n1 = n1 if n1 is not None else fn
+            n2 = n2 if n2 is not None else fn
+        ia = self._add_vertex(v0, n0)
+        ib = self._add_vertex(v1, n1)
+        ic = self._add_vertex(v2, n2)
+        self.indices.extend((ia, ib, ic))
+
     def emit_primitive(
         self,
         mode: int,
-        verts: list[tuple[float, float, float, float, float, float, float, float]],
+        verts: list[
+            tuple[
+                tuple[float, float, float, float, float, float, float, float],
+                tuple[float, float, float] | None,
+            ]
+        ],
     ) -> None:
         n = len(verts)
         if n < 3:
             return
         if mode == 0:  # TRIANGLES
             for i in range(0, n - 2, 3):
-                ia = self._add_vertex(verts[i])
-                ib = self._add_vertex(verts[i + 1])
-                ic = self._add_vertex(verts[i + 2])
-                self.indices.extend((ia, ib, ic))
+                self._emit_tri(verts[i], verts[i + 1], verts[i + 2])
         elif mode == 1:  # QUADS
             for i in range(0, n - 3, 4):
-                ia = self._add_vertex(verts[i])
-                ib = self._add_vertex(verts[i + 1])
-                ic = self._add_vertex(verts[i + 2])
-                id_ = self._add_vertex(verts[i + 3])
-                self.indices.extend((ia, ib, ic, ia, ic, id_))
+                self._emit_tri(verts[i], verts[i + 1], verts[i + 2])
+                self._emit_tri(verts[i], verts[i + 2], verts[i + 3])
         elif mode == 2:  # TRIANGLE_STRIP
             for i in range(2, n):
                 if (i & 1) == 0:
-                    ia = self._add_vertex(verts[i - 2])
-                    ib = self._add_vertex(verts[i - 1])
-                    ic = self._add_vertex(verts[i])
+                    self._emit_tri(verts[i - 2], verts[i - 1], verts[i])
                 else:
-                    ia = self._add_vertex(verts[i - 1])
-                    ib = self._add_vertex(verts[i - 2])
-                    ic = self._add_vertex(verts[i])
-                self.indices.extend((ia, ib, ic))
+                    self._emit_tri(verts[i - 1], verts[i - 2], verts[i])
         elif mode == 3:  # QUAD_STRIP
             for i in range(2, n - 1, 2):
-                i0 = self._add_vertex(verts[i - 2])
-                i1 = self._add_vertex(verts[i - 1])
-                i2 = self._add_vertex(verts[i])
-                i3 = self._add_vertex(verts[i + 1])
-                self.indices.extend((i0, i1, i3, i0, i3, i2))
+                self._emit_tri(verts[i - 2], verts[i - 1], verts[i + 1])
+                self._emit_tri(verts[i - 2], verts[i + 1], verts[i])
 
     def to_dict(self) -> dict[str, Any]:
         mat = self.material
@@ -432,10 +496,13 @@ class _BatchAccumulator:
             "flip_t": mat.flip_t,
             "orig_w": mat.orig_w,
             "orig_h": mat.orig_h,
-            "cull_mode": mat.cull_mode,
+            "cull_mode": _cull_mode_name(mat.cull_mode),
+            "cull_bits": mat.cull_mode,
+            "has_gx_normals": self.has_gx_normals,
             "vertex_count": v_count,
             "triangle_count": tri_count,
             "positions": self.positions,
+            "normals": self.normals,
             "uvs": self.uvs,
             "colors": self.colors,
             "indices": self.indices,
@@ -453,8 +520,14 @@ def _decode_gx_display_list(
     vx = vy = vz = 0.0
     st_s = st_t = 0.0
     cr = cg = cb = 1.0
+    cur_normal: tuple[float, float, float] | None = None
     prim_mode: int | None = None
-    prim_verts: list[tuple[float, float, float, float, float, float, float, float]] = []
+    prim_verts: list[
+        tuple[
+            tuple[float, float, float, float, float, float, float, float],
+            tuple[float, float, float] | None,
+        ]
+    ] = []
 
     local_mtx = cur_mtx
     local_stack: list[list[list[float]]] = []
@@ -491,6 +564,12 @@ def _decode_gx_display_list(
                 cr = round((c & 0x1F) / 31.0, 3)
                 cg = round(((c >> 5) & 0x1F) / 31.0, 3)
                 cb = round(((c >> 10) & 0x1F) / 31.0, 3)
+            elif op == 0x21:  # NORMAL (3 x 10-bit signed 1.9 fixed-point)
+                raw_nx = _s10(params[0] & 0x3FF) / 512.0
+                raw_ny = _s10((params[0] >> 10) & 0x3FF) / 512.0
+                raw_nz = _s10((params[0] >> 20) & 0x3FF) / 512.0
+                cur_normal = _mat4_transform_normal(local_mtx, raw_nx, raw_ny, raw_nz)
+                batch.has_gx_normals = True
             elif op == 0x22:  # TEXCOORD (s12.4, s12.4)
                 st_s = _s16(params[0] & 0xFFFF) / 16.0
                 st_t = _s16((params[0] >> 16) & 0xFFFF) / 16.0
@@ -532,7 +611,7 @@ def _decode_gx_display_list(
                     cb,
                 )
                 if prim_mode is not None:
-                    prim_verts.append(vert)
+                    prim_verts.append((vert, cur_normal))
             elif op == 0x11:  # MTX_PUSH
                 local_stack.append([row[:] for row in local_mtx])
             elif op == 0x12:  # MTX_POP

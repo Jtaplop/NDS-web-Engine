@@ -166,12 +166,21 @@ class RunnerBackend:
             area_id = primary_hdr["texture_id"] if primary_hdr is not None else chunk.get("default_texture_id", 0)
             area_info = self.buildings.get_area_info(area_id)
 
-            # Enrich buildings with area pack_id and is_interior so renderer fetches exact model + textures
+            # Enrich buildings with exact resolved pack_id, is_interior, and model_name
             enriched_buildings: list[dict[str, Any]] = []
             for b in chunk.get("buildings", []):
                 eb = dict(b)
-                eb["pack_id"] = area_info["pack_id"]
-                eb["is_interior"] = area_info["is_interior"]
+                try:
+                    res_int, res_pack = self.buildings.resolve_building_placement(
+                        b["model_id"],
+                        is_interior=area_info["is_interior"],
+                        preferred_pack_id=area_info["pack_id"],
+                    )
+                    eb["pack_id"] = res_pack
+                    eb["is_interior"] = res_int
+                except KeyError:
+                    eb["pack_id"] = area_info["pack_id"]
+                    eb["is_interior"] = area_info["is_interior"]
                 enriched_buildings.append(eb)
             chunk["buildings"] = enriched_buildings
             chunk["area_info"] = area_info

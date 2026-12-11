@@ -245,6 +245,20 @@
           <div class="setting-card">
             <div class="setting-label">
               <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"></path>
+              </svg>
+              <span>Estilo Visual 3D</span>
+            </div>
+            <div class="segmented-control" id="ctrl-visual-style" role="radiogroup" aria-label="Estilo visual 3D">
+              <button type="button" class="seg-btn active" data-value="natural">Natural 3D</button>
+              <button type="button" class="seg-btn" data-value="crisp">Nítido HD</button>
+              <button type="button" class="seg-btn" data-value="classic">Clásico NDS</button>
+            </div>
+          </div>
+
+          <div class="setting-card">
+            <div class="setting-label">
+              <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="4"></circle>
                 <path d="M12 2v2"></path>
                 <path d="M12 20v2"></path>
@@ -300,16 +314,34 @@
             </div>
           </div>
 
-          <div class="setting-card">
+          <div class="setting-card setting-card-wide">
             <div class="setting-label">
               <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 2L2 7l10 5 10-5-10-5z"></path>
                 <path d="m2 17 10 5 10-5"></path>
                 <path d="m2 12 10 5 10-5"></path>
               </svg>
-              <span>Mejoras Visuales y Depuración</span>
+              <span>Mejoras 3D, Post-Proceso y Depuración</span>
             </div>
-            <div class="toggles-grid">
+            <div class="toggles-grid toggles-grid-3">
+              <label class="toggle-item">
+                <span>Personajes 3D</span>
+                <input type="checkbox" id="opt-characters3d" checked>
+                <span class="toggle-switch"></span>
+              </label>
+
+              <label class="toggle-item">
+                <span>Bloom Selectivo</span>
+                <input type="checkbox" id="opt-bloom" checked>
+                <span class="toggle-switch"></span>
+              </label>
+
+              <label class="toggle-item">
+                <span>Tilt-Shift DoF</span>
+                <input type="checkbox" id="opt-tiltshift" checked>
+                <span class="toggle-switch"></span>
+              </label>
+
               <label class="toggle-item">
                 <span>Edificios 3D</span>
                 <input type="checkbox" id="opt-buildings" checked>

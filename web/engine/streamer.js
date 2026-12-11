@@ -511,6 +511,7 @@ export class WorldStreamer {
 
       entry.data = chunkData;
       entry.mesh3d = mesh3d;
+      entry.isInterior = Boolean(isInterior || chunkData?.area_info?.is_interior);
       entry.buildings = Array.isArray(chunkData.buildings) ? chunkData.buildings : [];
       entry.events = this._normalizeEvents(chunkData);
 

@@ -161,14 +161,23 @@ class RunnerApiTestCase(unittest.TestCase):
         st_m, _, mesh504 = self._get_json("/api/chunk/504/mesh3d")
         self.assertEqual(st_m, 200)
         self.assertGreater(mesh504["triangle_count"], 0)
-        if chunk504["buildings"]:
-            b0 = chunk504["buildings"][0]
-            b_pack = b0.get("pack_id")
-            b_int = 1 if b0.get("is_interior") else 0
-            q = f"?pack={b_pack}&interior={b_int}" if b_pack is not None else f"?interior={b_int}"
-            st_b, _, bmesh = self._get_json(f"/api/building/{b0['model_id']}/mesh3d{q}")
-            self.assertEqual(st_b, 200)
-            self.assertGreater(bmesh["triangle_count"], 0)
+        b0_mesh = mesh504["batches"][0]
+        self.assertIn("normals", b0_mesh)
+        self.assertEqual(len(b0_mesh["normals"]), len(b0_mesh["positions"]))
+        self.assertIn(b0_mesh["cull_mode"], ("none", "back", "front"))
+
+        self.assertGreaterEqual(len(chunk504["buildings"]), 10, "Chunk 504 interior must have house decorations")
+        for b in chunk504["buildings"]:
+            self.assertLess(b["z"], 0.0, f"Interior prop {b['model_id']} must sit inside room (z < 0), got {b['z']}")
+        b0 = chunk504["buildings"][0]
+        b_pack = b0.get("pack_id")
+        b_int = 1 if b0.get("is_interior") else 0
+        q = f"?pack={b_pack}&interior={b_int}" if b_pack is not None else f"?interior={b_int}"
+        st_b, _, bmesh = self._get_json(f"/api/building/{b0['model_id']}/mesh3d{q}")
+        self.assertEqual(st_b, 200)
+        self.assertGreater(bmesh["triangle_count"], 0)
+        self.assertIn("normals", bmesh["batches"][0])
+        self.assertIn(bmesh["batches"][0]["cull_mode"], ("none", "back", "front"))
 
     def test_06_events_endpoint(self) -> None:
         status, _, ev = self._get_json("/api/events/389")

@@ -51,8 +51,10 @@ class BuildingStore:
         count = len(self._area_raw) // 10
         if not (0 <= area_id < count):
             return {"area_id": area_id, "pack_id": 0, "map_texture_id": area_id, "is_interior": False}
-        pack_id, map_tex_id, _u2, _u3, flags = struct.unpack_from("<5H", self._area_raw, area_id * 10)
-        is_interior = bool(flags & 1)
+        off = area_id * 10
+        pack_id, map_tex_id, _u2, _u3, flags = struct.unpack_from("<5H", self._area_raw, off)
+        # Byte 6 of the 10-byte area record is 0 for indoor/interior areas (a/2/3/0) and 1 for exterior areas (a/2/2/9)
+        is_interior = self._area_raw[off + 6] == 0
         return {
             "area_id": area_id,
             "pack_id": pack_id,
@@ -60,6 +62,18 @@ class BuildingStore:
             "is_interior": is_interior,
             "flags": flags,
         }
+
+    def resolve_building_placement(
+        self,
+        model_id: int,
+        is_interior: bool = False,
+        preferred_pack_id: int | None = None,
+    ) -> tuple[bool, int]:
+        """Resolve exact (is_interior, pack_id) containing `model_id` and its matching BTX0 textures."""
+        res_int, res_pack, _sub_idx = self._resolve_model(
+            model_id, is_interior=is_interior, pack_id=preferred_pack_id
+        )
+        return res_int, res_pack
 
     def _get_ab_narc(self, is_interior: bool) -> NARCArchive:
         path = self.profile.int_buildings_narc if is_interior else self.profile.ext_buildings_narc
@@ -248,9 +262,12 @@ class BuildingStore:
                     "tex_key": tex_key,
                     "alpha": batch["alpha"],
                     "cull_mode": batch["cull_mode"],
+                    "cull_bits": batch.get("cull_bits", 2),
+                    "has_gx_normals": batch.get("has_gx_normals", False),
                     "vertex_count": batch["vertex_count"],
                     "triangle_count": batch["triangle_count"],
                     "positions": batch["positions"],
+                    "normals": batch["normals"],
                     "uvs": batch["uvs"],
                     "colors": batch["colors"],
                     "indices": batch["indices"],

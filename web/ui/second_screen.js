@@ -126,11 +126,15 @@ export class SecondScreenUI {
     this.elZoneResults = document.getElementById('zone-search-results');
 
     // Graphics tab
+    this.elCtrlVisualStyle = document.getElementById('ctrl-visual-style');
     this.elCtrlTod = document.getElementById('ctrl-time-of-day');
     this.elCtrlSeason = document.getElementById('ctrl-season');
     this.elCtrlCamera = document.getElementById('ctrl-camera');
     this.elCtrlZoom = document.getElementById('ctrl-zoom');
     this.elCtrlZoomVal = document.getElementById('ctrl-zoom-val');
+    this.elOptCharacters3D = document.getElementById('opt-characters3d');
+    this.elOptBloom = document.getElementById('opt-bloom');
+    this.elOptTiltShift = document.getElementById('opt-tiltshift');
     this.elOptBuildings = document.getElementById('opt-buildings');
     this.elOptShadows = document.getElementById('opt-shadows');
     this.elOptWater = document.getElementById('opt-water');
@@ -160,6 +164,9 @@ export class SecondScreenUI {
     }
 
     // Segmented controls
+    this._bindSegmented(this.elCtrlVisualStyle, (val) => {
+      this.callbacks.onSettingsChange?.({ visualStyle: val });
+    });
     this._bindSegmented(this.elCtrlTod, (val) => {
       this.callbacks.onSettingsChange?.({ timeOfDay: val });
     });
@@ -180,6 +187,15 @@ export class SecondScreenUI {
     });
 
     // Toggles
+    this.elOptCharacters3D?.addEventListener('change', () => {
+      this.callbacks.onSettingsChange?.({ characters3D: this.elOptCharacters3D.checked });
+    });
+    this.elOptBloom?.addEventListener('change', () => {
+      this.callbacks.onSettingsChange?.({ enableBloom: this.elOptBloom.checked });
+    });
+    this.elOptTiltShift?.addEventListener('change', () => {
+      this.callbacks.onSettingsChange?.({ enableTiltShift: this.elOptTiltShift.checked });
+    });
     this.elOptBuildings?.addEventListener('change', () => {
       this.callbacks.onSettingsChange?.({ showBuildings: this.elOptBuildings.checked });
     });
@@ -592,6 +608,7 @@ export class SecondScreenUI {
       }
     };
 
+    setSeg(this.elCtrlVisualStyle, settings.visualStyle);
     setSeg(this.elCtrlTod, settings.timeOfDay);
     setSeg(this.elCtrlSeason, settings.season);
     setSeg(this.elCtrlCamera, settings.cameraMode);
@@ -603,6 +620,15 @@ export class SecondScreenUI {
       }
     }
 
+    if (this.elOptCharacters3D && settings.characters3D !== undefined) {
+      this.elOptCharacters3D.checked = Boolean(settings.characters3D);
+    }
+    if (this.elOptBloom && settings.enableBloom !== undefined) {
+      this.elOptBloom.checked = Boolean(settings.enableBloom);
+    }
+    if (this.elOptTiltShift && settings.enableTiltShift !== undefined) {
+      this.elOptTiltShift.checked = Boolean(settings.enableTiltShift);
+    }
     if (this.elOptBuildings && settings.showBuildings !== undefined) {
       this.elOptBuildings.checked = Boolean(settings.showBuildings);
     }

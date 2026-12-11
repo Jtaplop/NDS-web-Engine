@@ -761,10 +761,13 @@ kbd {
   background: rgba(255, 255, 255, 0.035);
   border: 1px solid rgba(255, 255, 255, 0.09);
   border-radius: var(--radius-card);
-  padding: 14px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+}
+.setting-card-wide {
+  grid-column: 1 / -1;
 }
 .setting-label {
   display: flex;
@@ -833,6 +836,9 @@ kbd {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+.toggles-grid-3 {
+  grid-template-columns: repeat(3, 1fr);
 }
 .toggle-item {
   display: flex;

@@ -93,17 +93,20 @@ def _parse_buildings_section(sec_bytes: bytes | bytearray | memoryview) -> list[
     for idx in range(count):
         off = 4 + idx * 16
         fx_x, fx_y, fx_z, rotation = struct.unpack_from("<iiiH", sec_bytes, off)
-        raw_flags = sec_bytes[off + 14]
-        model_id = sec_bytes[off + 15]
+        # Bytes 14..15 hold the 16-bit big-endian building/prop model_id (supports IDs >= 256 like rock_02=258, r01=295)
+        model_id = (sec_bytes[off + 14] << 8) | sec_bytes[off + 15]
+        # NDS sec 2 stores +Z = North, whereas BMD0 sec 0 3D space & 32x32 tile grid use +Z = South (-fx_z)
         buildings.append(
             {
                 "index": idx,
                 "model_id": model_id,
-                "flags": raw_flags,
+                "flags": 0,
                 "x": round(fx_x / 65536.0, 4),
                 "y": round(fx_y / 65536.0, 4),
-                "z": round(fx_z / 65536.0, 4),
+                "z": round(-fx_z / 65536.0, 4),
+                "raw_z": round(fx_z / 65536.0, 4),
                 "rotation": rotation,
+                "rotation_deg": round((rotation / 65536.0) * 360.0, 2),
             }
         )
     return buildings
@@ -853,9 +856,12 @@ class MapsStore:
                     "tex_key": tex_key,
                     "alpha": batch["alpha"],
                     "cull_mode": batch["cull_mode"],
+                    "cull_bits": batch.get("cull_bits", 2),
+                    "has_gx_normals": batch.get("has_gx_normals", False),
                     "vertex_count": batch["vertex_count"],
                     "triangle_count": batch["triangle_count"],
                     "positions": batch["positions"],
+                    "normals": batch["normals"],
                     "uvs": batch["uvs"],
                     "colors": batch["colors"],
                     "indices": batch["indices"],

@@ -1,18 +1,17 @@
 /**
- * HD3DRenderer — Native WebGL2 HD-2.5D Engine for Nintendo DS Gen 5 Worlds
+ * HD3DRenderer — Native WebGL2 Natural Volumetric 3D Engine for Nintendo DS Gen 5 Worlds
  * Zero external dependencies. Pure ES6 module + native WebGL2.
  *
- * Features:
- * - Real 3D BMD0 + BTX0 terrain across seamless 3x3 chunk window
- * - Real 3D Buildings (sec 2 + /api/building/<id>/mesh3d) with styled fallback on error
- * - Real-time Directional Shadow Map (1024x1024 depth FBO + 3x3 PCF)
- * - Dynamic Day/Night Cycle (morning, day, sunset, night, auto) + Sky Dome + Fog
- * - Gen 5 Season Color Grading (spring, summer, autumn, winter)
- * - Animated Water Shader (auto-detected water materials, UV scroll + Fresnel shimmer)
- * - Crisp Sharp-Pixel-Art UV filtering + NDS vertex-color AO preservation
- * - 2.5D Tilted Billboard Player & NPC sprites with contact shadows & 4-dir walk animation
- * - 3 Camera Modes (classic Gen 5, free mouse-orbit 3D, topdown aerial)
- * - Optional 32x32 Collision / Grass / Water / Warp debug overlay
+ * Upgrades:
+ * - True 3D Volumetric Articulated Chibi Characters & 12 Distinct NPC Archetypes
+ *   (3D rounded head, eyes/catchlights, cap/beret/hair styles, jacket/coat/apron, 3D backpack,
+ *    articulated swinging arms & legs, smooth yaw rotation, real 3D shadow casting!)
+ * - Double-sided BMD0 + BTX0 rendering so trees, foliage, fences & interior furniture never cull out
+ * - Warm cozy Interior Studio Lighting, closer framing & clean dark backdrop (no outdoor sky/fog bleed)
+ * - Natural Volumetric 3D Shader: sRGB-linear pipeline, hybrid dFdx/dFdy + vertex normals,
+ *   hemisphere sky/ground bounce, subtle PBR specular & rim light, NDS vertex-color AO, ACES Filmic
+ * - 2048x2048 Rotated-PCF Soft Directional Shadow Map
+ * - WebGL2 Post-Processing FBO: Selective Highlight Bloom + Diorama Tilt-Shift Depth of Field
  */
 
 import { CHUNK_SIZE, HALF_CHUNK, TILE_SIZE, GRID_SIZE } from './streamer.js';
@@ -20,19 +19,13 @@ import { CHUNK_SIZE, HALF_CHUNK, TILE_SIZE, GRID_SIZE } from './streamer.js';
 const WATER_REGEX = /(water|mizu|umi|river|sea|lake|pond|nami|kawa|ike|suimen|pool|wave|wtr)/i;
 
 // ---------------------------------------------------------------------------
-// Minimal Zero-Dependency Mat4 / Vec3 Math (Column-Major for WebGL)
+// Minimal Zero-Dependency Mat4 / Math Utilities (Column-Major for WebGL2)
 // ---------------------------------------------------------------------------
 
 function mat4Create() {
   const m = new Float32Array(16);
   m[0] = m[5] = m[10] = m[15] = 1;
   return m;
-}
-
-function mat4Identity(out) {
-  out.fill(0);
-  out[0] = out[5] = out[10] = out[15] = 1;
-  return out;
 }
 
 function mat4Multiply(out, a, b) {
@@ -140,6 +133,38 @@ function mat4FromTranslationRotationY(out, tx, ty, tz, rotYRad, sx = 1, sy = 1, 
   return out;
 }
 
+/**
+ * Build a local articulated part transform: Translate(lx, ly, lz) * RotateX(rx) * RotateZ(rz)
+ * and multiply by parent character root matrix.
+ */
+function mat4PartTransform(out, rootMat, lx, ly, lz, rotX = 0, rotY = 0, rotZ = 0) {
+  const cx = Math.cos(rotX), sx = Math.sin(rotX);
+  const cy = Math.cos(rotY), sy = Math.sin(rotY);
+  const cz = Math.cos(rotZ), sz = Math.sin(rotZ);
+
+  // R = Ry * Rx * Rz
+  const m00 = cy * cz + sy * sx * sz;
+  const m01 = cx * sz;
+  const m02 = -sy * cz + cy * sx * sz;
+
+  const m10 = -cy * sz + sy * sx * cz;
+  const m11 = cx * cz;
+  const m12 = sy * sz + cy * sx * cz;
+
+  const m20 = sy * cx;
+  const m21 = -sx;
+  const m22 = cy * cx;
+
+  const local = _scratchPartLocal;
+  local[0] = m00; local[1] = m01; local[2] = m02; local[3] = 0;
+  local[4] = m10; local[5] = m11; local[6] = m12; local[7] = 0;
+  local[8] = m20; local[9] = m21; local[10] = m22; local[11] = 0;
+  local[12] = lx; local[13] = ly; local[14] = lz; local[15] = 1;
+
+  return mat4Multiply(out, rootMat, local);
+}
+const _scratchPartLocal = new Float32Array(16);
+
 function lerp(a, b, t) {
   return a + (b - a) * t;
 }
@@ -148,66 +173,533 @@ function lerpVec3(a, b, t) {
   return [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
 }
 
+function lerpAngle(a, b, t) {
+  let diff = b - a;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
+}
+
+function hexToRgb01(hex) {
+  const clean = hex.replace('#', '');
+  const n = parseInt(clean, 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+function facingToYaw(facing) {
+  if (typeof facing === 'number') {
+    // Gen 5 numeric facing: 0=north, 1=south, 2=west, 3=east
+    if (facing === 0) return Math.PI;
+    if (facing === 2) return -Math.PI * 0.5;
+    if (facing === 3) return Math.PI * 0.5;
+    return 0;
+  }
+  if (facing === 'north') return Math.PI;
+  if (facing === 'east') return Math.PI * 0.5;
+  if (facing === 'west') return -Math.PI * 0.5;
+  return 0; // south (+Z)
+}
+
 // ---------------------------------------------------------------------------
-// Time-of-Day & Season Presets
+// Procedural 3D Articulated Chibi Character Builder (Zero External Assets)
+// ---------------------------------------------------------------------------
+
+class MeshBuilder {
+  constructor() {
+    this.positions = [];
+    this.normals = [];
+    this.uvs = [];
+    this.colors = [];
+    this.indices = [];
+  }
+
+  pushVertex(px, py, pz, nx, ny, nz, r, g, b) {
+    const idx = this.positions.length / 3;
+    this.positions.push(px, py, pz);
+    const len = Math.hypot(nx, ny, nz) || 1;
+    this.normals.push(nx / len, ny / len, nz / len);
+    this.uvs.push(0.5, 0.5);
+    this.colors.push(r, g, b);
+    return idx;
+  }
+
+  pushTri(i0, i1, i2) {
+    this.indices.push(i0, i1, i2);
+  }
+
+  pushQuad(i0, i1, i2, i3) {
+    this.indices.push(i0, i1, i2, i0, i2, i3);
+  }
+}
+
+function addEllipsoid(
+  mb,
+  cx, cy, cz,
+  rx, ry, rz,
+  rgb,
+  latSegs = 12,
+  lonSegs = 16,
+  latMin = 0,
+  latMax = Math.PI,
+  lonMin = 0,
+  lonMax = Math.PI * 2,
+  aoBottom = 0.86
+) {
+  const grid = [];
+  for (let i = 0; i <= latSegs; i++) {
+    const v = i / latSegs;
+    const theta = latMin + (latMax - latMin) * v;
+    const sinT = Math.sin(theta);
+    const cosT = Math.cos(theta);
+    const row = [];
+    const shade = lerp(aoBottom, 1.04, cosT * 0.5 + 0.5);
+    for (let j = 0; j <= lonSegs; j++) {
+      const u = j / lonSegs;
+      const phi = lonMin + (lonMax - lonMin) * u;
+      const sinP = Math.sin(phi);
+      const cosP = Math.cos(phi);
+
+      // Local unit sphere direction (+Z is front when phi=0)
+      const ux = sinT * sinP;
+      const uy = cosT;
+      const uz = sinT * cosP;
+
+      const px = cx + ux * rx;
+      const py = cy + uy * ry;
+      const pz = cz + uz * rz;
+
+      const nx = ux / (rx || 1);
+      const ny = uy / (ry || 1);
+      const nz = uz / (rz || 1);
+
+      row.push(
+        mb.pushVertex(
+          px, py, pz,
+          nx, ny, nz,
+          Math.min(1, rgb[0] * shade),
+          Math.min(1, rgb[1] * shade),
+          Math.min(1, rgb[2] * shade)
+        )
+      );
+    }
+    grid.push(row);
+  }
+
+  for (let i = 0; i < latSegs; i++) {
+    for (let j = 0; j < lonSegs; j++) {
+      const a = grid[i][j];
+      const b = grid[i + 1][j];
+      const c = grid[i + 1][j + 1];
+      const d = grid[i][j + 1];
+      mb.pushQuad(a, b, c, d);
+    }
+  }
+}
+
+function addTaperedLimb(
+  mb,
+  cx, y0, z0, r0x, r0z,
+  y1, z1, r1x, r1z,
+  rgb,
+  segs = 12,
+  capBottom = true,
+  capTop = true
+) {
+  const ring0 = [];
+  const ring1 = [];
+  const dy = y1 - y0;
+  const slopeY = ((r0x - r1x) * 0.5) / (Math.abs(dy) || 1);
+
+  for (let j = 0; j <= segs; j++) {
+    const phi = (j / segs) * Math.PI * 2;
+    const sp = Math.sin(phi);
+    const cp = Math.cos(phi);
+    const nx = sp / (r0x || 1);
+    const nz = cp / (r0z || 1);
+
+    ring0.push(
+      mb.pushVertex(
+        cx + sp * r0x, y0, z0 + cp * r0z,
+        nx, slopeY, nz,
+        rgb[0] * 0.90, rgb[1] * 0.90, rgb[2] * 0.90
+      )
+    );
+    ring1.push(
+      mb.pushVertex(
+        cx + sp * r1x, y1, z1 + cp * r1z,
+        nx, slopeY, nz,
+        rgb[0], rgb[1], rgb[2]
+      )
+    );
+  }
+
+  for (let j = 0; j < segs; j++) {
+    if (y1 >= y0) {
+      mb.pushQuad(ring1[j], ring0[j], ring0[j + 1], ring1[j + 1]);
+    } else {
+      mb.pushQuad(ring0[j], ring1[j], ring1[j + 1], ring0[j + 1]);
+    }
+  }
+
+  if (capBottom) {
+    const ny = y1 >= y0 ? -1 : 1;
+    const center = mb.pushVertex(cx, y0, z0, 0, ny, 0, rgb[0] * 0.86, rgb[1] * 0.86, rgb[2] * 0.86);
+    for (let j = 0; j < segs; j++) {
+      if (y1 >= y0) mb.pushTri(center, ring0[j + 1], ring0[j]);
+      else mb.pushTri(center, ring0[j], ring0[j + 1]);
+    }
+  }
+  if (capTop) {
+    const ny = y1 >= y0 ? 1 : -1;
+    const center = mb.pushVertex(cx, y1, z1, 0, ny, 0, rgb[0], rgb[1], rgb[2]);
+    for (let j = 0; j < segs; j++) {
+      if (y1 >= y0) mb.pushTri(center, ring1[j], ring1[j + 1]);
+      else mb.pushTri(center, ring1[j + 1], ring1[j]);
+    }
+  }
+}
+
+function addRoundedBox(mb, cx, cy, cz, hx, hy, hz, rgb) {
+  // Beveled 3D box with distinct face normals for crisp 3D backpacks, visors & pockets
+  const faces = [
+    { n: [0, 0, 1], s: 1.0, v: [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]] },
+    { n: [0, 0, -1], s: 0.92, v: [[hx, -hy, -hz], [-hx, -hy, -hz], [-hx, hy, -hz], [hx, hy, -hz]] },
+    { n: [1, 0, 0], s: 0.95, v: [[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]] },
+    { n: [-1, 0, 0], s: 0.95, v: [[-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz], [-hx, hy, -hz]] },
+    { n: [0, 1, 0], s: 1.04, v: [[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz]] },
+    { n: [0, -1, 0], s: 0.82, v: [[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]] },
+  ];
+  for (const f of faces) {
+    const r = Math.min(1, rgb[0] * f.s);
+    const g = Math.min(1, rgb[1] * f.s);
+    const b = Math.min(1, rgb[2] * f.s);
+    const idx = f.v.map((p) =>
+      mb.pushVertex(cx + p[0], cy + p[1], cz + p[2], f.n[0], f.n[1], f.n[2], r, g, b)
+    );
+    mb.pushQuad(idx[0], idx[1], idx[2], idx[3]);
+  }
+}
+
+// Player + 12 Distinct NPC Character Archetypes
+const PLAYER_ARCHETYPE = {
+  skin: '#f8d3b6',
+  hair: '#4a2f1d',
+  eyes: '#1e293b',
+  hatType: 'cap',      // cap | beret | band | none
+  hatColor: '#dc2626',
+  hatAccent: '#f8fafc',
+  hairStyle: 'spiky',  // spiky | bob | neat | long
+  jacket: '#2563eb',
+  shirt: '#f8fafc',
+  collar: '#1d4ed8',
+  pants: '#1e293b',
+  shoes: '#dc2626',
+  sole: '#f8fafc',
+  hasBackpack: true,
+  packColor: '#1e3a8a',
+  packAccent: '#ef4444',
+};
+
+const NPC_ARCHETYPES = [
+  // 0: Mom / Homemaker (rose cardigan + cream apron + warm chestnut bob)
+  {
+    skin: '#f9d5b8', hair: '#6b3e26', eyes: '#292524', hatType: 'none',
+    hairStyle: 'bob', jacket: '#e11d48', shirt: '#fef3c7', collar: '#fda4af',
+    pants: '#475569', shoes: '#9f1239', sole: '#f8fafc', hasBackpack: false,
+  },
+  // 1: Professor / Scientist (white lab coat + teal shirt + neat brown hair)
+  {
+    skin: '#f5cfa8', hair: '#5c4033', eyes: '#1e293b', hatType: 'none',
+    hairStyle: 'neat', jacket: '#f1f5f9', shirt: '#0d9488', collar: '#cbd5e1',
+    pants: '#57534e', shoes: '#44403c', sole: '#e7e5e4', hasBackpack: false,
+  },
+  // 2: Rival Cheren (sleek navy blazer + crisp white shirt + dark spiky hair)
+  {
+    skin: '#f7d6bc', hair: '#18181b', eyes: '#1e3a8a', hatType: 'none',
+    hairStyle: 'spiky', jacket: '#1e3a8a', shirt: '#f8fafc', collar: '#dc2626',
+    pants: '#18181b', shoes: '#1e293b', sole: '#f1f5f9', hasBackpack: false,
+  },
+  // 3: Rival Bianca (white beret + golden blonde hair + lime vest + orange skirt)
+  {
+    skin: '#fde0c8', hair: '#eab308', eyes: '#15803d', hatType: 'beret',
+    hatColor: '#f8fafc', hatAccent: '#84cc16', hairStyle: 'long',
+    jacket: '#65a30d', shirt: '#ffffff', collar: '#fde047',
+    pants: '#ea580c', shoes: '#c2410c', sole: '#fffbeb', hasBackpack: true,
+    packColor: '#f97316', packAccent: '#fef08a',
+  },
+  // 4: Youngster (tangerine hoodie + sky-blue cap + backpack)
+  {
+    skin: '#f6d0b0', hair: '#52341e', eyes: '#1e293b', hatType: 'cap',
+    hatColor: '#0284c7', hatAccent: '#fde047', hairStyle: 'spiky',
+    jacket: '#f97316', shirt: '#fef08a', collar: '#ea580c',
+    pants: '#2563eb', shoes: '#0284c7', sole: '#ffffff', hasBackpack: true,
+    packColor: '#0369a1', packAccent: '#fb923c',
+  },
+  // 5: Lass (coral-pink jacket + hairband + auburn bob)
+  {
+    skin: '#fbd8be', hair: '#7c2d12', eyes: '#312e81', hatType: 'band',
+    hatColor: '#f43f5e', hatAccent: '#ffffff', hairStyle: 'bob',
+    jacket: '#ec4899', shirt: '#fdf2f8', collar: '#be185d',
+    pants: '#1e293b', shoes: '#db2777', sole: '#ffffff', hasBackpack: false,
+  },
+  // 6: Elder / Gentleman (plum coat + silver hair + warm vest)
+  {
+    skin: '#f0c8a4', hair: '#cbd5e1', eyes: '#334155', hatType: 'none',
+    hairStyle: 'neat', jacket: '#5b21b6', shirt: '#fef9c3', collar: '#ddd6fe',
+    pants: '#334155', shoes: '#1e293b', sole: '#cbd5e1', hasBackpack: false,
+  },
+  // 7: Pokémon Ranger (forest green tunic + gold collar + field pack)
+  {
+    skin: '#f3c9a4', hair: '#3f2e21', eyes: '#14532d', hatType: 'beret',
+    hatColor: '#15803d', hatAccent: '#facc15', hairStyle: 'spiky',
+    jacket: '#16a34a', shirt: '#dcfce7', collar: '#eab308',
+    pants: '#1e293b', shoes: '#78350f', sole: '#d6d3d1', hasBackpack: true,
+    packColor: '#78350f', packAccent: '#eab308',
+  },
+  // 8: Ace Trainer (royal purple/crimson jacket + teal hair)
+  {
+    skin: '#f7d4b8', hair: '#0f766e', eyes: '#1e1b4b', hatType: 'none',
+    hairStyle: 'spiky', jacket: '#7e22ce', shirt: '#f1f5f9', collar: '#f43f5e',
+    pants: '#1e293b', shoes: '#9333ea', sole: '#ffffff', hasBackpack: false,
+  },
+  // 9: Nurse / Clerk (pastel sakura dress + white apron + coral hair)
+  {
+    skin: '#fde2cc', hair: '#fb7185', eyes: '#1e3a8a', hatType: 'band',
+    hatColor: '#ffffff', hatAccent: '#f43f5e', hairStyle: 'long',
+    jacket: '#f472b6', shirt: '#ffffff', collar: '#fce7f3',
+    pants: '#fbcfe8', shoes: '#e11d48', sole: '#ffffff', hasBackpack: false,
+  },
+  // 10: Hiker / Mountaineer (olive parka + brown cap + large hiker pack)
+  {
+    skin: '#e8b892', hair: '#451a03', eyes: '#1c1917', hatType: 'cap',
+    hatColor: '#78350f', hatAccent: '#d97706', hairStyle: 'neat',
+    jacket: '#4d7c0f', shirt: '#fef08a', collar: '#3f6212',
+    pants: '#78350f', shoes: '#451a03', sole: '#a8a29e', hasBackpack: true,
+    packColor: '#713f12', packAccent: '#65a30d',
+  },
+  // 11: Preschooler / Kid (sunny yellow smock + sky-blue cap + red sneakers)
+  {
+    skin: '#fad6b8', hair: '#6b3e26', eyes: '#1e293b', hatType: 'cap',
+    hatColor: '#38bdf8', hatAccent: '#fde047', hairStyle: 'bob',
+    jacket: '#eab308', shirt: '#ffffff', collar: '#38bdf8',
+    pants: '#0284c7', shoes: '#ef4444', sole: '#ffffff', hasBackpack: true,
+    packColor: '#ef4444', packAccent: '#fde047',
+  },
+];
+
+function buildCharacterArchetypeBuffers(arch) {
+  const skin = hexToRgb01(arch.skin);
+  const blush = [Math.min(1, skin[0] * 1.04), skin[1] * 0.72, skin[2] * 0.74];
+  const hair = hexToRgb01(arch.hair);
+  const eyes = hexToRgb01(arch.eyes);
+  const white = [0.98, 0.98, 1.0];
+  const jacket = hexToRgb01(arch.jacket);
+  const shirt = hexToRgb01(arch.shirt);
+  const collar = hexToRgb01(arch.collar || arch.jacket);
+  const pants = hexToRgb01(arch.pants);
+  const shoes = hexToRgb01(arch.shoes);
+  const sole = hexToRgb01(arch.sole || '#f8fafc');
+  const hatCol = hexToRgb01(arch.hatColor || arch.jacket);
+  const hatAcc = hexToRgb01(arch.hatAccent || '#ffffff');
+
+  // 1. TORSO + SHIRT + COLLAR + BACKPACK (local origin at ground y=0; torso spans y=6.8..13.6)
+  const torso = new MeshBuilder();
+  // Main jacket body
+  addTaperedLimb(torso, 0, 6.8, 0, 3.65, 2.55, 13.5, 0, 3.15, 2.25, jacket, 14, true, true);
+  // Front inner shirt / apron panel (+Z)
+  addRoundedBox(torso, 0, 10.2, 2.05, 1.45, 3.0, 0.48, shirt);
+  // Jacket collar / lapel ring
+  addTaperedLimb(torso, 0, 13.0, 0.05, 3.25, 2.35, 13.85, 0.05, 2.55, 2.0, collar, 12, false, true);
+  // Neck cylinder
+  addTaperedLimb(torso, 0, 13.4, 0, 1.45, 1.45, 14.5, 0, 1.40, 1.40, skin, 10, false, false);
+  // Pelvis / belt base connecting legs cleanly
+  addEllipsoid(torso, 0, 6.9, 0, 3.4, 1.5, 2.35, pants, 8, 12);
+
+  if (arch.hasBackpack) {
+    const pCol = hexToRgb01(arch.packColor || '#1e3a8a');
+    const pAcc = hexToRgb01(arch.packAccent || '#ef4444');
+    // 3D Rounded Backpack on back (-Z)
+    addRoundedBox(torso, 0, 10.4, -2.85, 2.55, 2.55, 1.25, pCol);
+    addEllipsoid(torso, 0, 12.7, -2.85, 2.50, 0.85, 1.22, pAcc, 8, 12);
+    addRoundedBox(torso, 0, 9.4, -3.75, 1.75, 1.25, 0.55, pAcc);
+  }
+
+  // 2. HEAD + FACE + HAIR + HAT (local origin at neck pivot y=14.0 -> center of head at local y=3.6)
+  const head = new MeshBuilder();
+  // Smooth rounded chibi head
+  addEllipsoid(head, 0, 3.6, 0, 4.75, 4.45, 4.45, skin, 14, 18);
+  // Cute 3D ears
+  addEllipsoid(head, -4.65, 3.3, -0.1, 0.75, 1.05, 0.65, skin, 6, 8);
+  addEllipsoid(head, 4.65, 3.3, -0.1, 0.75, 1.05, 0.65, skin, 6, 8);
+  // Subtle nose bump (+Z)
+  addEllipsoid(head, 0, 2.95, 4.42, 0.48, 0.42, 0.45, blush, 6, 8);
+  // Rosy cheeks
+  addEllipsoid(head, -2.75, 2.35, 3.82, 0.75, 0.45, 0.35, blush, 6, 8);
+  addEllipsoid(head, 2.75, 2.35, 3.82, 0.75, 0.45, 0.35, blush, 6, 8);
+
+  // 3D Expressive Anime Eyes (+Z front face)
+  for (const side of [-1, 1]) {
+    const ex = side * 1.78;
+    // White sclera
+    addEllipsoid(head, ex, 3.35, 4.05, 0.92, 1.18, 0.42, white, 8, 10);
+    // Colored/dark iris
+    addEllipsoid(head, ex * 0.98, 3.32, 4.22, 0.66, 0.96, 0.40, eyes, 8, 10);
+    // Bright specular catchlight
+    addEllipsoid(head, ex - 0.22, 3.68, 4.46, 0.25, 0.28, 0.25, white, 6, 6);
+    // Eyebrow
+    addRoundedBox(head, ex, 4.72, 4.12, 0.72, 0.16, 0.24, hair);
+  }
+
+  // Back & side 3D hair volume (always present under hats & without hats)
+  addEllipsoid(
+    head, 0, 3.85, -0.35,
+    5.05, 4.72, 4.82,
+    hair, 10, 14,
+    0.08 * Math.PI, 0.74 * Math.PI,
+    0.36 * Math.PI, 1.64 * Math.PI
+  );
+
+  // Side hair locks framing the face
+  if (arch.hairStyle === 'bob' || arch.hairStyle === 'long') {
+    const lockLen = arch.hairStyle === 'long' ? 2.4 : 1.7;
+    addEllipsoid(head, -4.35, 2.4, 1.55, 0.95, lockLen, 1.35, hair, 8, 10);
+    addEllipsoid(head, 4.35, 2.4, 1.55, 0.95, lockLen, 1.35, hair, 8, 10);
+    if (arch.hairStyle === 'long') {
+      addEllipsoid(head, 0, 1.5, -3.9, 3.8, 2.4, 1.4, hair, 8, 12);
+    }
+  } else if (arch.hairStyle === 'spiky') {
+    // Spiky hair tufts peeking out at sides and back
+    addEllipsoid(head, -4.5, 3.9, 1.2, 1.05, 0.85, 1.15, hair, 6, 8);
+    addEllipsoid(head, 4.5, 3.9, 1.2, 1.05, 0.85, 1.15, hair, 6, 8);
+    addEllipsoid(head, 0, 2.6, -4.6, 2.6, 1.1, 1.1, hair, 6, 8);
+    addEllipsoid(head, -2.4, 3.0, -4.4, 1.3, 0.9, 1.0, hair, 6, 8);
+    addEllipsoid(head, 2.4, 3.0, -4.4, 1.3, 0.9, 1.0, hair, 6, 8);
+  }
+
+  // Hat or Full Crown Hair
+  if (arch.hatType === 'cap') {
+    // 3D Trainer Cap crown dome
+    addEllipsoid(head, 0, 4.25, 0.05, 5.18, 4.55, 5.05, hatCol, 10, 16, 0, 0.50 * Math.PI);
+    // White Poké-crest accent on front of cap
+    addEllipsoid(
+      head, 0, 5.25, 2.65,
+      2.35, 1.65, 2.35,
+      hatAcc, 8, 10
+    );
+    // 3D Curved Cap Visor Brim extending forward (+Z)
+    addEllipsoid(head, 0, 4.75, 3.85, 4.15, 0.52, 2.85, hatCol, 8, 14);
+    addEllipsoid(head, 0, 4.66, 3.95, 3.75, 0.35, 2.55, hatAcc, 6, 12);
+  } else if (arch.hatType === 'beret') {
+    // Stylish 3D tilted beret hat + front bangs
+    addEllipsoid(head, 0.35, 6.35, -0.15, 5.1, 2.35, 4.95, hatCol, 10, 16);
+    addEllipsoid(head, 0, 5.3, 0, 4.85, 0.75, 4.65, hatAcc, 6, 14);
+    // Front bangs under beret
+    addEllipsoid(head, -1.2, 5.35, 3.55, 2.4, 1.15, 1.35, hair, 8, 10);
+    addEllipsoid(head, 1.8, 5.45, 3.45, 1.9, 1.05, 1.25, hair, 8, 10);
+  } else {
+    // Full lush 3D top hair crown + sculpted front bangs
+    addEllipsoid(head, 0, 4.35, -0.05, 5.15, 4.55, 4.95, hair, 10, 16, 0, 0.52 * Math.PI);
+    addEllipsoid(head, -1.35, 5.45, 3.45, 2.35, 1.35, 1.55, hair, 8, 10);
+    addEllipsoid(head, 1.65, 5.55, 3.35, 2.15, 1.25, 1.45, hair, 8, 10);
+    if (arch.hatType === 'band') {
+      // Cute 3D hairband arc over crown
+      addEllipsoid(head, 0, 4.65, 0.35, 5.32, 4.65, 2.05, hatCol, 8, 14, 0, 0.52 * Math.PI);
+    }
+  }
+
+  // 3. ARM (shared template for left/right, origin at shoulder pivot (0,0,0), extends down to y=-6.2)
+  const arm = new MeshBuilder();
+  addEllipsoid(arm, 0, 0, 0, 1.38, 1.38, 1.38, jacket, 8, 10);
+  addTaperedLimb(arm, 0, -4.4, 0, 1.12, 1.12, 0.0, 0, 1.34, 1.34, jacket, 10, true, false);
+  // Sleeve cuff
+  addTaperedLimb(arm, 0, -4.85, 0, 1.18, 1.18, -4.3, 0, 1.18, 1.18, collar, 10, true, true);
+  // 3D Spherical Hand
+  addEllipsoid(arm, 0, -5.45, 0.1, 1.18, 1.18, 1.22, skin, 8, 10);
+
+  // 4. LEG + SNEAKER (origin at hip pivot (0, 0, 0) placed at world y=7.0 -> sole touches y=0.0!)
+  const leg = new MeshBuilder();
+  addTaperedLimb(leg, 0, -5.2, 0, 1.32, 1.32, 0.0, 0, 1.54, 1.54, pants, 10, true, true);
+  // Chunky 3D Sneaker projecting forward (+Z)
+  addEllipsoid(leg, 0, -5.95, 0.65, 1.58, 1.12, 2.35, shoes, 8, 12);
+  // Crisp white shoe sole resting right at y = -7.0
+  addRoundedBox(leg, 0, -6.72, 0.65, 1.52, 0.28, 2.28, sole);
+
+  return { torso, head, arm, leg };
+}
+
+// ---------------------------------------------------------------------------
+// Time-of-Day, Interior Studio & Season Presets (Calibrated for Linear/ACES)
 // ---------------------------------------------------------------------------
 
 const TIME_PRESETS = {
   morning: {
-    skyTop: [0.34, 0.56, 0.88],
-    skyHorizon: [0.96, 0.78, 0.64],
-    fogColor: [0.92, 0.82, 0.74],
-    sunDir: [0.72, 0.45, 0.52],
-    sunColor: [1.0, 0.88, 0.74],
-    sunIntensity: 0.92,
-    ambientSky: [0.58, 0.64, 0.78],
-    ambientGround: [0.42, 0.36, 0.34],
-    fogDensity: 0.00055,
+    skyTop: [0.24, 0.48, 0.85],
+    skyHorizon: [0.95, 0.74, 0.58],
+    fogColor: [0.90, 0.78, 0.68],
+    sunDir: [0.70, 0.48, 0.52],
+    sunColor: [1.0, 0.86, 0.70],
+    sunIntensity: 1.15,
+    ambientSky: [0.46, 0.54, 0.72],
+    ambientGround: [0.34, 0.28, 0.24],
+    fogDensity: 0.00050,
   },
   day: {
-    skyTop: [0.22, 0.54, 0.92],
-    skyHorizon: [0.74, 0.88, 0.99],
-    fogColor: [0.76, 0.87, 0.97],
-    sunDir: [0.42, 0.82, 0.39],
-    sunColor: [1.0, 0.98, 0.94],
-    sunIntensity: 1.05,
-    ambientSky: [0.64, 0.74, 0.86],
-    ambientGround: [0.44, 0.42, 0.38],
-    fogDensity: 0.00042,
+    skyTop: [0.16, 0.48, 0.90],
+    skyHorizon: [0.64, 0.83, 0.98],
+    fogColor: [0.68, 0.84, 0.97],
+    sunDir: [0.42, 0.80, 0.43],
+    sunColor: [1.0, 0.97, 0.91],
+    sunIntensity: 1.28,
+    ambientSky: [0.50, 0.62, 0.78],
+    ambientGround: [0.36, 0.34, 0.28],
+    fogDensity: 0.00038,
   },
   sunset: {
-    skyTop: [0.24, 0.22, 0.46],
-    skyHorizon: [0.98, 0.52, 0.30],
-    fogColor: [0.88, 0.56, 0.42],
-    sunDir: [-0.76, 0.32, 0.56],
-    sunColor: [1.0, 0.64, 0.38],
-    sunIntensity: 0.96,
-    ambientSky: [0.58, 0.44, 0.52],
-    ambientGround: [0.36, 0.26, 0.24],
-    fogDensity: 0.00062,
+    skyTop: [0.20, 0.19, 0.44],
+    skyHorizon: [0.96, 0.48, 0.26],
+    fogColor: [0.86, 0.50, 0.36],
+    sunDir: [-0.74, 0.35, 0.57],
+    sunColor: [1.0, 0.58, 0.30],
+    sunIntensity: 1.22,
+    ambientSky: [0.48, 0.36, 0.46],
+    ambientGround: [0.30, 0.21, 0.19],
+    fogDensity: 0.00056,
   },
   night: {
-    skyTop: [0.04, 0.07, 0.16],
-    skyHorizon: [0.12, 0.19, 0.34],
-    fogColor: [0.10, 0.16, 0.28],
+    skyTop: [0.03, 0.06, 0.14],
+    skyHorizon: [0.09, 0.15, 0.28],
+    fogColor: [0.08, 0.13, 0.25],
     sunDir: [-0.35, 0.76, -0.54],
-    sunColor: [0.52, 0.66, 0.96],
-    sunIntensity: 0.56,
-    ambientSky: [0.26, 0.34, 0.52],
-    ambientGround: [0.16, 0.18, 0.26],
-    fogDensity: 0.00072,
+    sunColor: [0.48, 0.64, 0.98],
+    sunIntensity: 0.72,
+    ambientSky: [0.20, 0.28, 0.46],
+    ambientGround: [0.13, 0.15, 0.22],
+    fogDensity: 0.00064,
   },
+};
+
+// Warm, cozy indoor studio illumination (immune to night darkness or outdoor sky bleed!)
+const INTERIOR_PRESET = {
+  skyTop: [0.055, 0.068, 0.098],
+  skyHorizon: [0.095, 0.112, 0.152],
+  fogColor: [0.095, 0.112, 0.152],
+  sunDir: [0.26, 0.88, 0.39],
+  sunColor: [1.0, 0.95, 0.86],
+  sunIntensity: 1.08,
+  ambientSky: [0.64, 0.62, 0.60],
+  ambientGround: [0.48, 0.40, 0.34],
+  fogDensity: 0.0,
 };
 
 const SEASON_TINTS = {
-  spring: [1.03, 1.04, 1.01],
+  spring: [1.02, 1.03, 1.00],
   summer: [1.04, 1.02, 0.96],
-  autumn: [1.09, 0.95, 0.84],
-  winter: [0.92, 0.98, 1.09],
+  autumn: [1.10, 0.94, 0.82],
+  winter: [0.91, 0.98, 1.10],
 };
 
 // ---------------------------------------------------------------------------
-// WebGL2 GLSL Shaders
+// WebGL2 GLSL Shaders (Natural Volumetric 3D + Shadow Map + Post-Process FBO)
 // ---------------------------------------------------------------------------
 
 const SKY_VS = `#version 300 es
@@ -228,13 +720,21 @@ uniform vec3 uSkyTop;
 uniform vec3 uSkyHorizon;
 uniform vec3 uSunColor;
 uniform vec3 uSeasonTint;
+uniform int uIsInterior;
 out vec4 fragColor;
 void main() {
   float h = clamp(vUv.y, 0.0, 1.0);
-  float curve = pow(h, 0.65);
+  if (uIsInterior == 1) {
+    // Clean dark studio vignette backdrop for interior rooms
+    vec2 c = vUv - vec2(0.5);
+    float vig = 1.0 - dot(c, c) * 0.55;
+    vec3 studio = mix(uSkyHorizon, uSkyTop, h) * clamp(vig, 0.55, 1.0);
+    fragColor = vec4(studio, 1.0);
+    return;
+  }
+  float curve = pow(h, 0.62);
   vec3 col = mix(uSkyHorizon, uSkyTop, curve);
-  // Subtle horizon glow
-  float glow = exp(-abs(h - 0.18) * 9.0) * 0.16;
+  float glow = exp(-abs(h - 0.16) * 8.5) * 0.18;
   col += uSunColor * glow;
   col *= mix(vec3(1.0), uSeasonTint, 0.35);
   fragColor = vec4(col, 1.0);
@@ -254,7 +754,7 @@ void main() {
 const SHADOW_FS = `#version 300 es
 precision mediump float;
 void main() {
-  // Depth-only pass
+  // Hardware depth write
 }
 `;
 
@@ -278,7 +778,11 @@ out vec4 vLightSpacePos;
 void main() {
   vec4 wp = uModel * vec4(aPos, 1.0);
   vWorldPos = wp.xyz;
-  vNormal = normalize(mat3(uModel) * aNormal);
+  // Safe normal transform supporting non-uniform or uniform scales
+  mat3 nMat = mat3(uModel);
+  vec3 tn = nMat * aNormal;
+  float len = length(tn);
+  vNormal = len > 1e-5 ? (tn / len) : vec3(0.0, 1.0, 0.0);
   vUv = aUv;
   vColor = aColor;
   vLightSpacePos = uLightVP * wp;
@@ -299,7 +803,9 @@ uniform sampler2D uTex;
 uniform sampler2D uShadowMap;
 uniform int uHasTex;
 uniform vec2 uTexSize;
-uniform int uPixelFilter; // 0=sharp, 1=nearest, 2=linear
+uniform int uPixelFilter;   // 0=sharp, 1=nearest, 2=linear
+uniform int uVisualStyle;   // 0=natural, 1=crisp, 2=classic
+uniform int uIsCharacter;   // 1 for 3D chibi characters, 0 for world/props
 uniform float uAlpha;
 uniform int uAlphaTest;
 uniform int uIsWater;
@@ -320,29 +826,57 @@ uniform vec3 uSeasonTint;
 
 out vec4 fragColor;
 
-vec2 computeSharpUV(vec2 uv, vec2 texSize) {
+vec2 computeSharpUV(vec2 uv, vec2 texSize, float softness) {
   vec2 pix = uv * texSize;
-  vec2 fw = max(fwidth(pix), vec2(1e-4));
+  vec2 fw = max(fwidth(pix) * softness, vec2(1e-4));
   vec2 fl = floor(pix - 0.5) + 0.5;
   vec2 fr = clamp((pix - fl) / fw, -0.5, 0.5);
   return (fl + fr) / texSize;
 }
 
+vec3 srgbToLinear(vec3 c) {
+  return pow(max(c, vec3(0.0)), vec3(2.2));
+}
+
+vec3 linearToSrgb(vec3 c) {
+  return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+}
+
+vec3 acesFilmic(vec3 x) {
+  const float a = 2.51;
+  const float b = 0.03;
+  const float c = 2.43;
+  const float d = 0.59;
+  const float e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+const vec2 POISSON[9] = vec2[9](
+  vec2(0.0, 0.0),
+  vec2(-0.94201624, -0.39906216),
+  vec2(0.94558609, -0.76890725),
+  vec2(-0.09418410, -0.92938870),
+  vec2(0.34495938, 0.29387760),
+  vec2(-0.91588581, 0.45771432),
+  vec2(-0.81544232, -0.87912464),
+  vec2(0.97484398, 0.75648379),
+  vec2(0.44323325, -0.97511554)
+);
+
 float calcShadow(vec4 lightSpacePos, vec3 N, vec3 L) {
   if (uEnableShadows == 0) return 1.0;
   vec3 proj = lightSpacePos.xyz / lightSpacePos.w;
   proj = proj * 0.5 + 0.5;
-  if (proj.x < 0.01 || proj.x > 0.99 || proj.y < 0.01 || proj.y > 0.99 || proj.z > 1.0) {
+  if (proj.x < 0.005 || proj.x > 0.995 || proj.y < 0.005 || proj.y > 0.995 || proj.z > 0.999) {
     return 1.0;
   }
-  float bias = max(0.0022 * (1.0 - max(dot(N, L), 0.0)), 0.0008);
-  vec2 texelSize = 1.0 / vec2(textureSize(uShadowMap, 0));
+  float ndl = max(dot(N, L), 0.0);
+  float bias = max(0.0016 * (1.0 - ndl), 0.00055);
+  vec2 texelSize = 1.35 / vec2(textureSize(uShadowMap, 0));
   float shadow = 0.0;
-  for (int x = -1; x <= 1; ++x) {
-    for (int y = -1; y <= 1; ++y) {
-      float pcfDepth = texture(uShadowMap, proj.xy + vec2(x, y) * texelSize).r;
-      shadow += (proj.z - bias > pcfDepth) ? 0.52 : 1.0;
-    }
+  for (int i = 0; i < 9; ++i) {
+    float pcfDepth = texture(uShadowMap, proj.xy + POISSON[i] * texelSize).r;
+    shadow += (proj.z - bias > pcfDepth) ? 0.44 : 1.0;
   }
   return shadow / 9.0;
 }
@@ -350,67 +884,214 @@ float calcShadow(vec4 lightSpacePos, vec3 N, vec3 L) {
 void main() {
   vec2 uv = vUv;
   if (uIsWater == 1 && uAnimatedWater == 1) {
-    uv.x += uTime * 0.08 + sin(vWorldPos.z * 0.04 + uTime * 1.6) * 0.015;
-    uv.y += uTime * 0.05 + cos(vWorldPos.x * 0.04 + uTime * 1.4) * 0.015;
+    uv.x += uTime * 0.065 + sin(vWorldPos.z * 0.045 + uTime * 1.7) * 0.018;
+    uv.y += uTime * 0.042 + cos(vWorldPos.x * 0.045 + uTime * 1.5) * 0.018;
   }
 
   vec4 texel = vec4(1.0);
   if (uHasTex == 1) {
-    vec2 sampleUv = (uPixelFilter == 0 && uTexSize.x > 1.0) ? computeSharpUV(uv, uTexSize) : uv;
+    vec2 sampleUv = uv;
+    if (uVisualStyle == 0 && uPixelFilter != 1 && uTexSize.x > 1.0) {
+      // Natural 3D: gentle anti-aliased texel edges without blur
+      sampleUv = computeSharpUV(uv, uTexSize, 1.35);
+    } else if (uPixelFilter == 0 && uVisualStyle != 2 && uTexSize.x > 1.0) {
+      sampleUv = computeSharpUV(uv, uTexSize, 0.95);
+    }
     texel = texture(uTex, sampleUv);
   }
 
   float outAlpha = texel.a * uAlpha;
-  if (uAlphaTest == 1 && outAlpha < 0.45) {
+  if (uAlphaTest == 1 && outAlpha < 0.42) {
     discard;
   }
 
-  vec3 N = normalize(gl_FrontFacing ? vNormal : -vNormal);
-  vec3 L = normalize(uSunDir);
-  vec3 V = normalize(uCameraPos - vWorldPos);
-
-  float ndl = max(dot(N, L), 0.0);
-  float shadow = calcShadow(vLightSpacePos, N, L);
-
-  // Hemisphere ambient + directional sun/moon
-  float hemi = N.y * 0.5 + 0.5;
-  vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi) * 0.85;
-  vec3 diffuse = uSunColor * (ndl * uSunIntensity * shadow * 0.72);
-
-  // Preserve NDS baked vertex colors (AO & artistic tint)
-  vec3 ao = mix(vec3(1.0), vColor, 0.88);
-  vec3 lit = texel.rgb * ao * (ambient + diffuse);
-
-  // Animated water Fresnel & specular shimmer
-  if (uIsWater == 1 && uAnimatedWater == 1) {
-    float wave = sin(vWorldPos.x * 0.14 + uTime * 2.4) * cos(vWorldPos.z * 0.14 - uTime * 1.9);
-    vec3 wn = normalize(vec3(wave * 0.18, 1.0, wave * 0.14));
-    vec3 H = normalize(L + V);
-    float spec = pow(max(dot(wn, H), 0.0), 36.0) * 0.55;
-    float fresnel = pow(1.0 - max(dot(wn, V), 0.0), 3.0) * 0.32;
-    lit = mix(lit, uAmbientSky * 1.25, fresnel) + uSunColor * spec;
+  // Classic NDS unlit/lightly-tinted mode option
+  if (uVisualStyle == 2) {
+    vec3 classicCol = texel.rgb * vColor * uSeasonTint;
+    if (uEnableFog == 1) {
+      float dist = length(uCameraPos - vWorldPos);
+      float fogF = 1.0 - exp(-pow(max(0.0, dist - 240.0) * uFogDensity, 1.4));
+      classicCol = mix(classicCol, uFogColor, clamp(fogF, 0.0, 0.88));
+    }
+    fragColor = vec4(classicCol, outAlpha);
+    return;
   }
 
-  // Subtle Gen 5 season color grading
-  lit *= uSeasonTint;
+  // Hybrid volumetric normal: combine smooth vertex normal with crisp geometric dFdx/dFdy facet normal
+  vec3 baseN = normalize(gl_FrontFacing ? vNormal : -vNormal);
+  vec3 dpx = dFdx(vWorldPos);
+  vec3 dpy = dFdy(vWorldPos);
+  vec3 faceN = cross(dpx, dpy);
+  float faceLen = length(faceN);
+  if (faceLen > 1e-6) {
+    faceN /= faceLen;
+    if (dot(faceN, baseN) < 0.0) faceN = -faceN;
+  } else {
+    faceN = baseN;
+  }
 
-  // Soft ACES-like highlight roll-off (preserves vivid Pokemon palette)
-  lit = (lit * (2.2 * lit + 0.12)) / (lit * (2.0 * lit + 0.65) + 0.06);
+  // Characters stay silky-smooth; buildings/terrain get crisp architectural 3D facets
+  float facetMix = (uIsCharacter == 1) ? 0.06 : ((uVisualStyle == 0) ? 0.34 : 0.45);
+  vec3 N = normalize(mix(baseN, faceN, facetMix));
+  vec3 L = normalize(uSunDir);
+  vec3 V = normalize(uCameraPos - vWorldPos);
+  vec3 H = normalize(L + V);
+
+  // Convert albedo & NDS vertex-color AO to linear light space for rich natural shading
+  vec3 albedoLin = srgbToLinear(texel.rgb);
+  vec3 vColLin = (uIsCharacter == 1) ? srgbToLinear(vColor) : mix(vec3(1.0), srgbToLinear(vColor), 0.85);
+  vec3 baseLin = albedoLin * vColLin;
+
+  // Wrapped half-lambert diffuse for appealing Nintendo-style 3D volume (never harsh black!)
+  float rawNdl = dot(N, L);
+  float ndl = (uIsCharacter == 1)
+    ? clamp(rawNdl * 0.62 + 0.38, 0.0, 1.0)
+    : max(rawNdl, 0.0);
+
+  float shadow = calcShadow(vLightSpacePos, N, L);
+
+  // Hemisphere sky + warm ground bounce
+  float hemi = N.y * 0.5 + 0.5;
+  vec3 ambientLin = srgbToLinear(mix(uAmbientGround, uAmbientSky, hemi)) * 0.72;
+  vec3 sunLin = srgbToLinear(uSunColor) * (ndl * uSunIntensity * shadow * 0.82);
+
+  // Subtle PBR-style specular highlight & sky rim bounce for genuine 3D depth
+  float specPower = (uIsCharacter == 1) ? 26.0 : 32.0;
+  float specStrength = (uIsCharacter == 1) ? 0.14 : 0.10;
+  float spec = pow(max(dot(N, H), 0.0), specPower) * specStrength * shadow;
+  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * ((uIsCharacter == 1) ? 0.16 : 0.07) * hemi;
+
+  vec3 litLin = baseLin * (ambientLin + sunLin) + srgbToLinear(uSunColor) * spec + srgbToLinear(uAmbientSky) * rim;
+
+  // Enhanced Animated Reflective Water (dual-octave procedural ripples + Fresnel sky + sun sparkles)
+  if (uIsWater == 1 && uAnimatedWater == 1) {
+    float w1 = sin(vWorldPos.x * 0.16 + uTime * 2.5) * cos(vWorldPos.z * 0.15 - uTime * 2.0);
+    float w2 = sin((vWorldPos.x + vWorldPos.z) * 0.28 - uTime * 3.1) * 0.5;
+    float wave = w1 + w2;
+    vec3 wn = normalize(vec3(wave * 0.16, 1.0, (w1 - w2) * 0.16));
+    float wSpec = pow(max(dot(wn, H), 0.0), 64.0) * 0.95;
+    float fresnel = pow(1.0 - max(dot(wn, V), 0.0), 2.8) * 0.45;
+    vec3 skyReflect = srgbToLinear(uAmbientSky) * 1.45;
+    litLin = mix(litLin, skyReflect, clamp(fresnel, 0.0, 0.65)) + srgbToLinear(uSunColor) * wSpec;
+  }
+
+  // Season color grading
+  litLin *= uSeasonTint;
+
+  // ACES Filmic Tone Mapping + subtle natural vibrance boost + sRGB output encoding
+  vec3 mapped = acesFilmic(litLin * 1.12);
+  vec3 outSrgb = linearToSrgb(mapped);
+
+  if (uVisualStyle == 0) {
+    // Natural vibrance boost so grass, roofs, flowers & outfits look lush and alive
+    float luma = dot(outSrgb, vec3(0.2126, 0.7152, 0.0722));
+    outSrgb = clamp(mix(vec3(luma), outSrgb, 1.14), 0.0, 1.0);
+  }
 
   // Atmospheric distance fog
   if (uEnableFog == 1) {
     float dist = length(uCameraPos - vWorldPos);
-    float fogFactor = 1.0 - exp(-pow(max(0.0, dist - 220.0) * uFogDensity, 1.45));
-    lit = mix(lit, uFogColor, clamp(fogFactor, 0.0, 0.92));
+    float fogFactor = 1.0 - exp(-pow(max(0.0, dist - 230.0) * uFogDensity, 1.45));
+    outSrgb = mix(outSrgb, uFogColor, clamp(fogFactor, 0.0, 0.90));
   }
 
-  fragColor = vec4(lit, outAlpha);
+  fragColor = vec4(outSrgb, outAlpha);
+}
+`;
+
+// Post-Processing Shaders (Selective Bloom Extraction + Tilt-Shift DoF Composite)
+const POST_VS = `#version 300 es
+precision highp float;
+const vec2 POS[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+out vec2 vUv;
+void main() {
+  vec2 p = POS[gl_VertexID];
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}
+`;
+
+const BLOOM_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uSceneTex;
+uniform vec2 uTexelSize;
+out vec4 fragColor;
+
+vec3 extractBright(vec3 c) {
+  float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float knee = smoothstep(0.68, 0.96, luma);
+  return c * knee;
+}
+
+void main() {
+  // 9-tap tent filter downsample + highlight extraction
+  vec2 ts = uTexelSize * 2.2;
+  vec3 sum = extractBright(texture(uSceneTex, vUv).rgb) * 0.25;
+  sum += extractBright(texture(uSceneTex, vUv + vec2( ts.x,  ts.y)).rgb) * 0.125;
+  sum += extractBright(texture(uSceneTex, vUv + vec2(-ts.x,  ts.y)).rgb) * 0.125;
+  sum += extractBright(texture(uSceneTex, vUv + vec2( ts.x, -ts.y)).rgb) * 0.125;
+  sum += extractBright(texture(uSceneTex, vUv + vec2(-ts.x, -ts.y)).rgb) * 0.125;
+  sum += extractBright(texture(uSceneTex, vUv + vec2( ts.x * 2.0, 0.0)).rgb) * 0.0625;
+  sum += extractBright(texture(uSceneTex, vUv + vec2(-ts.x * 2.0, 0.0)).rgb) * 0.0625;
+  sum += extractBright(texture(uSceneTex, vUv + vec2(0.0,  ts.y * 2.0)).rgb) * 0.0625;
+  sum += extractBright(texture(uSceneTex, vUv + vec2(0.0, -ts.y * 2.0)).rgb) * 0.0625;
+  fragColor = vec4(sum, 1.0);
+}
+`;
+
+const COMPOSITE_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uSceneTex;
+uniform sampler2D uBloomTex;
+uniform vec2 uTexelSize;
+uniform int uEnableBloom;
+uniform int uEnableTiltShift;
+uniform float uTiltShiftStrength;
+out vec4 fragColor;
+
+const vec2 RING[8] = vec2[8](
+  vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0),
+  vec2(0.707, 0.707), vec2(-0.707, 0.707), vec2(0.707, -0.707), vec2(-0.707, -0.707)
+);
+
+void main() {
+  vec3 col = texture(uSceneTex, vUv).rgb;
+
+  // Subtle Nintendo Switch diorama Tilt-Shift Depth of Field at far top & near bottom edges
+  if (uEnableTiltShift == 1 && uTiltShiftStrength > 0.01) {
+    float topBlur = smoothstep(0.78, 0.99, vUv.y);
+    float botBlur = smoothstep(0.18, 0.01, vUv.y) * 0.75;
+    float coc = clamp(max(topBlur, botBlur), 0.0, 1.0) * uTiltShiftStrength;
+    if (coc > 0.02) {
+      vec2 radius = uTexelSize * (coc * 2.4);
+      vec3 blurred = col * 0.28;
+      for (int i = 0; i < 8; ++i) {
+        blurred += texture(uSceneTex, vUv + RING[i] * radius).rgb * 0.09;
+      }
+      col = mix(col, blurred, clamp(coc, 0.0, 0.85));
+    }
+  }
+
+  if (uEnableBloom == 1) {
+    // 5-tap upsample from half-res bloom texture
+    vec2 bts = uTexelSize * 3.0;
+    vec3 bloom = texture(uBloomTex, vUv).rgb * 0.4;
+    bloom += texture(uBloomTex, vUv + vec2( bts.x,  bts.y)).rgb * 0.15;
+    bloom += texture(uBloomTex, vUv + vec2(-bts.x,  bts.y)).rgb * 0.15;
+    bloom += texture(uBloomTex, vUv + vec2( bts.x, -bts.y)).rgb * 0.15;
+    bloom += texture(uBloomTex, vUv + vec2(-bts.x, -bts.y)).rgb * 0.15;
+    col += bloom * 0.28;
+  }
+
+  fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 `;
 
 const SPRITE_VS = `#version 300 es
 precision highp float;
-layout(location = 0) in vec2 aCorner; // (-0.5..0.5, 0..1)
+layout(location = 0) in vec2 aCorner;
 layout(location = 1) in vec2 aUv;
 
 uniform mat4 uViewProj;
@@ -418,7 +1099,7 @@ uniform vec3 uWorldPos;
 uniform vec2 uSize;
 uniform vec3 uCamRight;
 uniform vec3 uCamUp;
-uniform vec4 uUvRect; // x, y, w, h
+uniform vec4 uUvRect;
 
 out vec2 vUv;
 
@@ -438,7 +1119,7 @@ uniform float uAlpha;
 out vec4 fragColor;
 void main() {
   vec4 c = texture(uTex, vUv);
-  if (c.a < 0.25) discard;
+  if (c.a < 0.04) discard;
   fragColor = vec4(c.rgb * uTint, c.a * uAlpha);
 }
 `;
@@ -466,7 +1147,7 @@ void main() {
 `;
 
 // ---------------------------------------------------------------------------
-// Shader & Geometry Helpers
+// WebGL2 Compilation & Normal Helpers
 // ---------------------------------------------------------------------------
 
 function compileShader(gl, type, src) {
@@ -498,9 +1179,6 @@ function createProgram(gl, vsSrc, fsSrc) {
   return prog;
 }
 
-/**
- * Compute smooth area-weighted vertex normals from indexed positions.
- */
 function computeNormals(positions, indices) {
   const normals = new Float32Array(positions.length);
   for (let i = 0; i < indices.length; i += 3) {
@@ -540,99 +1218,6 @@ function computeNormals(positions, indices) {
   return normals;
 }
 
-/**
- * Procedurally generate a crisp 16x24 pixel-art 2.5D Trainer/NPC sprite sheet
- * (4 rows: south, north, west, east; 3 columns: left-step, idle, right-step).
- */
-function createProceduralSpriteSheet(palette) {
-  const fw = 16;
-  const fh = 24;
-  const canvas = document.createElement('canvas');
-  canvas.width = fw * 3;
-  canvas.height = fh * 4;
-  const ctx = canvas.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
-
-  const { cap, capAccent, hair, skin, jacket, shirt, pants, shoes, outline } = palette;
-
-  const drawRect = (ox, oy, x, y, w, h, color) => {
-    ctx.fillStyle = color;
-    ctx.fillRect(ox + x, oy + y, w, h);
-  };
-
-  for (let dir = 0; dir < 4; dir++) {
-    for (let frame = 0; frame < 3; frame++) {
-      const ox = frame * fw;
-      const oy = dir * fh;
-      const bob = frame === 1 ? 0 : -1;
-      const leftLegY = frame === 0 ? 18 : frame === 2 ? 20 : 19;
-      const rightLegY = frame === 2 ? 18 : frame === 0 ? 20 : 19;
-
-      // Outline shadow silhouette behind head/torso
-      drawRect(ox, oy + bob, 3, 2, 10, 9, outline);
-      drawRect(ox, oy + bob, 3, 11, 10, 8, outline);
-
-      // Cap
-      drawRect(ox, oy + bob, 4, 2, 8, 4, cap);
-      drawRect(ox, oy + bob, 5, 3, 6, 1, capAccent);
-      if (dir === 0) {
-        // South visor
-        drawRect(ox, oy + bob, 4, 5, 8, 1, capAccent);
-      } else if (dir === 2) {
-        // West visor
-        drawRect(ox, oy + bob, 2, 5, 4, 1, capAccent);
-      } else if (dir === 3) {
-        // East visor
-        drawRect(ox, oy + bob, 10, 5, 4, 1, capAccent);
-      }
-
-      // Face / Hair
-      if (dir === 1) {
-        // North (back of head)
-        drawRect(ox, oy + bob, 4, 6, 8, 5, hair);
-      } else {
-        drawRect(ox, oy + bob, 4, 6, 8, 5, skin);
-        drawRect(ox, oy + bob, 4, 6, 1, 3, hair);
-        drawRect(ox, oy + bob, 11, 6, 1, 3, hair);
-        // Eyes
-        if (dir === 0) {
-          drawRect(ox, oy + bob, 5, 8, 2, 2, '#182030');
-          drawRect(ox, oy + bob, 9, 8, 2, 2, '#182030');
-          drawRect(ox, oy + bob, 5, 8, 1, 1, '#ffffff');
-          drawRect(ox, oy + bob, 9, 8, 1, 1, '#ffffff');
-        } else if (dir === 2) {
-          drawRect(ox, oy + bob, 5, 8, 2, 2, '#182030');
-        } else if (dir === 3) {
-          drawRect(ox, oy + bob, 9, 8, 2, 2, '#182030');
-        }
-      }
-
-      // Torso (jacket + shirt)
-      drawRect(ox, oy + bob, 4, 11, 8, 7, jacket);
-      if (dir === 0) {
-        drawRect(ox, oy + bob, 6, 11, 4, 6, shirt);
-      } else if (dir === 1) {
-        // Backpack on back
-        drawRect(ox, oy + bob, 5, 12, 6, 5, capAccent);
-      }
-
-      // Arms swinging slightly
-      const armOffset = frame === 0 ? 1 : frame === 2 ? -1 : 0;
-      drawRect(ox, oy + bob + armOffset, 2, 12, 2, 5, jacket);
-      drawRect(ox, oy + bob - armOffset, 12, 12, 2, 5, jacket);
-      drawRect(ox, oy + bob + armOffset, 2, 16, 2, 1, skin);
-      drawRect(ox, oy + bob - armOffset, 12, 16, 2, 1, skin);
-
-      // Legs & Shoes
-      drawRect(ox, oy, 4, leftLegY, 3, 3, pants);
-      drawRect(ox, oy, 9, rightLegY, 3, 3, pants);
-      drawRect(ox, oy, 4, leftLegY + 2, 3, 2, shoes);
-      drawRect(ox, oy, 9, rightLegY + 2, 3, 2, shoes);
-    }
-  }
-  return canvas;
-}
-
 function createContactShadowCanvas() {
   const size = 64;
   const canvas = document.createElement('canvas');
@@ -640,11 +1225,37 @@ function createContactShadowCanvas() {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
-  grad.addColorStop(0.0, 'rgba(10, 14, 24, 0.58)');
-  grad.addColorStop(0.55, 'rgba(10, 14, 24, 0.30)');
+  grad.addColorStop(0.0, 'rgba(10, 14, 24, 0.50)');
+  grad.addColorStop(0.55, 'rgba(10, 14, 24, 0.24)');
   grad.addColorStop(1.0, 'rgba(10, 14, 24, 0.0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
+  return canvas;
+}
+
+// Legacy 2.5D fallback sprite sheet (used ONLY if user explicitly toggles characters3D = false)
+function createClassicFallbackSpriteSheet(capColor, jacketColor) {
+  const fw = 16, fh = 24;
+  const canvas = document.createElement('canvas');
+  canvas.width = fw * 3;
+  canvas.height = fh * 4;
+  const ctx = canvas.getContext('2d');
+  for (let dir = 0; dir < 4; dir++) {
+    for (let f = 0; f < 3; f++) {
+      const ox = f * fw, oy = dir * fh;
+      ctx.fillStyle = '#161b26';
+      ctx.fillRect(ox + 3, oy + 2, 10, 18);
+      ctx.fillStyle = capColor;
+      ctx.fillRect(ox + 4, oy + 2, 8, 4);
+      ctx.fillStyle = dir === 1 ? '#4a3222' : '#f6d2b4';
+      ctx.fillRect(ox + 4, oy + 6, 8, 5);
+      ctx.fillStyle = jacketColor;
+      ctx.fillRect(ox + 4, oy + 11, 8, 7);
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(ox + 4, oy + 18, 3, 4);
+      ctx.fillRect(ox + 9, oy + 18, 3, 4);
+    }
+  }
   return canvas;
 }
 
@@ -661,12 +1272,16 @@ export class HD3DRenderer {
     this.maxAniso = 1;
 
     this.settings = {
+      visualStyle: 'natural', // natural | crisp | classic
       timeOfDay: 'day',       // morning | day | sunset | night | auto
       season: 'spring',       // spring | summer | autumn | winter
       showBuildings: true,
       enableShadows: true,
       animatedWater: true,
       enableFog: true,
+      enableBloom: true,
+      enableTiltShift: true,
+      characters3D: true,
       showCollisionOverlay: false,
       cameraMode: 'classic',  // classic | free | topdown
       cameraZoom: 1.0,
@@ -676,26 +1291,31 @@ export class HD3DRenderer {
     // Camera state
     this.camPos = [0, 140, 200];
     this.camTarget = [0, 0, 0];
-    this.camYaw = 0;        // radians around Y (0 = looking north / -Z)
-    this.camPitch = 0.68;   // radians down from horizontal
+    this.camYaw = 0;
+    this.camPitch = 0.68;
     this._freeYaw = 0;
     this._freePitch = 0.62;
     this._dragging = false;
     this._lastMouseX = 0;
     this._lastMouseY = 0;
 
+    // Smooth character rotation state
+    this._playerYaw = 0;
+    this._playerYawInit = false;
+
     // Clocks
     this._elapsed = 0;
-    this._autoCyclePhase = 0.32; // starts in daytime
+    this._autoCyclePhase = 0.32;
     this._fpsAccum = 0;
     this._fpsFrames = 0;
     this._currentFps = 60;
 
-    // GPU resource caches
-    this._chunkGpuCache = new Map();     // chunkKey -> { chunkId, batches: [...] }
-    this._buildingGpuCache = new Map();  // "ext:69" -> { batches: [...], bounds }
-    this._overlayGpuCache = new Map();   // chunkKey -> { vao, vbo, count }
-    this._textureCache = new Map();      // url+wrap -> { tex, width, height, ready }
+    // GPU caches
+    this._chunkGpuCache = new Map();
+    this._buildingGpuCache = new Map();
+    this._overlayGpuCache = new Map();
+    this._textureCache = new Map();
+    this._charRigCache = new Map(); // 'player' | 0..11 -> { torso, head, arm, leg } GPU VAOs
     this._placeholderBoxGpu = null;
 
     // Matrices
@@ -707,35 +1327,50 @@ export class HD3DRenderer {
     this._lightVP = mat4Create();
     this._modelMat = mat4Create();
 
-    // Shadow map FBO
-    this._shadowSize = 1024;
+    // 2048x2048 Shadow Map FBO
+    this._shadowSize = 2048;
     this._shadowFbo = null;
     this._shadowTex = null;
 
-    // Shaders & VAOs
+    // Post-Process Scene + Half-Res Bloom FBOs
+    this._fboWidth = 0;
+    this._fboHeight = 0;
+    this._sceneFbo = null;
+    this._sceneTex = null;
+    this._sceneDepthRb = null;
+    this._bloomFbo = null;
+    this._bloomTex = null;
+    this._postVao = null;
+
+    // Programs
     this._skyProg = null;
     this._skyVao = null;
+    this._skyLoc = {};
     this._shadowProg = null;
+    this._shadowLoc = {};
     this._worldProg = null;
     this._worldLoc = {};
-    this._shadowLoc = {};
-    this._skyLoc = {};
+    this._bloomProg = null;
+    this._bloomLoc = {};
+    this._compositeProg = null;
+    this._compositeLoc = {};
     this._spriteProg = null;
     this._spriteLoc = {};
     this._spriteVao = null;
     this._flatProg = null;
     this._flatLoc = {};
+
     this._whiteTex = null;
-    this._playerTex = null;
-    this._npcTex = null;
     this._contactShadowTex = null;
-    this._groundQuadVao = null;
+    this._playerFallbackTex = null;
+    this._npcFallbackTex = null;
 
     this._stats = {
       drawCalls: 0,
       triangles: 0,
       chunksRendered: 0,
       buildingsRendered: 0,
+      characters3DRendered: 0,
       texturesLoaded: 0,
       fps: 60,
     };
@@ -762,22 +1397,26 @@ export class HD3DRenderer {
       this.maxAniso = Math.min(8, gl.getParameter(this.anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1);
     }
 
-    // Compile shader programs
+    // Sky program
     this._skyProg = createProgram(gl, SKY_VS, SKY_FS);
     this._skyVao = gl.createVertexArray();
+    this._postVao = gl.createVertexArray();
     this._skyLoc = {
       uSkyTop: gl.getUniformLocation(this._skyProg, 'uSkyTop'),
       uSkyHorizon: gl.getUniformLocation(this._skyProg, 'uSkyHorizon'),
       uSunColor: gl.getUniformLocation(this._skyProg, 'uSunColor'),
       uSeasonTint: gl.getUniformLocation(this._skyProg, 'uSeasonTint'),
+      uIsInterior: gl.getUniformLocation(this._skyProg, 'uIsInterior'),
     };
 
+    // Shadow program
     this._shadowProg = createProgram(gl, SHADOW_VS, SHADOW_FS);
     this._shadowLoc = {
       uLightVP: gl.getUniformLocation(this._shadowProg, 'uLightVP'),
       uModel: gl.getUniformLocation(this._shadowProg, 'uModel'),
     };
 
+    // Main Natural Volumetric 3D world & character program
     this._worldProg = createProgram(gl, WORLD_VS, WORLD_FS);
     const wp = this._worldProg;
     this._worldLoc = {
@@ -789,6 +1428,8 @@ export class HD3DRenderer {
       uHasTex: gl.getUniformLocation(wp, 'uHasTex'),
       uTexSize: gl.getUniformLocation(wp, 'uTexSize'),
       uPixelFilter: gl.getUniformLocation(wp, 'uPixelFilter'),
+      uVisualStyle: gl.getUniformLocation(wp, 'uVisualStyle'),
+      uIsCharacter: gl.getUniformLocation(wp, 'uIsCharacter'),
       uAlpha: gl.getUniformLocation(wp, 'uAlpha'),
       uAlphaTest: gl.getUniformLocation(wp, 'uAlphaTest'),
       uIsWater: gl.getUniformLocation(wp, 'uIsWater'),
@@ -807,6 +1448,24 @@ export class HD3DRenderer {
       uSeasonTint: gl.getUniformLocation(wp, 'uSeasonTint'),
     };
 
+    // Post-processing programs
+    this._bloomProg = createProgram(gl, POST_VS, BLOOM_FS);
+    this._bloomLoc = {
+      uSceneTex: gl.getUniformLocation(this._bloomProg, 'uSceneTex'),
+      uTexelSize: gl.getUniformLocation(this._bloomProg, 'uTexelSize'),
+    };
+
+    this._compositeProg = createProgram(gl, POST_VS, COMPOSITE_FS);
+    this._compositeLoc = {
+      uSceneTex: gl.getUniformLocation(this._compositeProg, 'uSceneTex'),
+      uBloomTex: gl.getUniformLocation(this._compositeProg, 'uBloomTex'),
+      uTexelSize: gl.getUniformLocation(this._compositeProg, 'uTexelSize'),
+      uEnableBloom: gl.getUniformLocation(this._compositeProg, 'uEnableBloom'),
+      uEnableTiltShift: gl.getUniformLocation(this._compositeProg, 'uEnableTiltShift'),
+      uTiltShiftStrength: gl.getUniformLocation(this._compositeProg, 'uTiltShiftStrength'),
+    };
+
+    // Contact shadow / 2.5D fallback sprite program
     this._spriteProg = createProgram(gl, SPRITE_VS, SPRITE_FS);
     const sp = this._spriteProg;
     this._spriteLoc = {
@@ -831,6 +1490,9 @@ export class HD3DRenderer {
     this._initBuiltInTextures();
     this._initSpriteQuad();
     this._initPlaceholderBox();
+
+    // Pre-build Player 3D articulated rig immediately
+    this._getOrCreateCharacterRig('player');
 
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
@@ -867,10 +1529,58 @@ export class HD3DRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  _initBuiltInTextures() {
+  _ensurePostProcessFbos(w, h) {
+    if (this._sceneFbo && this._fboWidth === w && this._fboHeight === h) return;
     const gl = this.gl;
 
-    // 1x1 white fallback texture
+    if (this._sceneFbo) gl.deleteFramebuffer(this._sceneFbo);
+    if (this._sceneTex) gl.deleteTexture(this._sceneTex);
+    if (this._sceneDepthRb) gl.deleteRenderbuffer(this._sceneDepthRb);
+    if (this._bloomFbo) gl.deleteFramebuffer(this._bloomFbo);
+    if (this._bloomTex) gl.deleteTexture(this._bloomTex);
+
+    this._fboWidth = w;
+    this._fboHeight = h;
+
+    // Full-res RGBA8 Scene FBO + Depth24 Renderbuffer
+    this._sceneTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this._sceneTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    this._sceneDepthRb = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, this._sceneDepthRb);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+
+    this._sceneFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this._sceneFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this._sceneTex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this._sceneDepthRb);
+
+    // Half-res RGBA8 Bloom FBO
+    const bw = Math.max(1, w >> 1);
+    const bh = Math.max(1, h >> 1);
+    this._bloomTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this._bloomTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, bw, bh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    this._bloomFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this._bloomFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this._bloomTex, 0);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+  }
+
+  _initBuiltInTextures() {
+    const gl = this.gl;
     this._whiteTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this._whiteTex);
     gl.texImage2D(
@@ -885,37 +1595,15 @@ export class HD3DRenderer {
       new Uint8Array([255, 255, 255, 255])
     );
 
-    // Procedural 2.5D Player Trainer (Gen 5 Hilbert-inspired palette)
-    const playerCanvas = createProceduralSpriteSheet({
-      cap: '#d9383a',
-      capAccent: '#f4f6fa',
-      hair: '#4a3222',
-      skin: '#f6d2b4',
-      jacket: '#2563eb',
-      shirt: '#f1f5f9',
-      pants: '#1e293b',
-      shoes: '#dc2626',
-      outline: '#161b26',
-    });
-    this._playerTex = this._uploadCanvasTexture(playerCanvas, gl.NEAREST);
-
-    // Procedural 2.5D NPC palette (Teal/Amber explorer)
-    const npcCanvas = createProceduralSpriteSheet({
-      cap: '#0f766e',
-      capAccent: '#fde68a',
-      hair: '#3b2f2f',
-      skin: '#f5cfa8',
-      jacket: '#f59e0b',
-      shirt: '#ffffff',
-      pants: '#334155',
-      shoes: '#7c2d12',
-      outline: '#161b26',
-    });
-    this._npcTex = this._uploadCanvasTexture(npcCanvas, gl.NEAREST);
-
-    // Soft radial contact shadow
-    const shadowCanvas = createContactShadowCanvas();
-    this._contactShadowTex = this._uploadCanvasTexture(shadowCanvas, gl.LINEAR);
+    this._contactShadowTex = this._uploadCanvasTexture(createContactShadowCanvas(), gl.LINEAR);
+    this._playerFallbackTex = this._uploadCanvasTexture(
+      createClassicFallbackSpriteSheet('#d9383a', '#2563eb'),
+      gl.NEAREST
+    );
+    this._npcFallbackTex = this._uploadCanvasTexture(
+      createClassicFallbackSpriteSheet('#0f766e', '#f59e0b'),
+      gl.NEAREST
+    );
   }
 
   _uploadCanvasTexture(canvas, filter) {
@@ -933,7 +1621,6 @@ export class HD3DRenderer {
 
   _initSpriteQuad() {
     const gl = this.gl;
-    // 2 triangles: corner (x in -0.5..0.5, y in 0..1) + uv (u, v)
     const verts = new Float32Array([
       -0.5, 0.0, 0.0, 1.0,
        0.5, 0.0, 1.0, 1.0,
@@ -956,19 +1643,13 @@ export class HD3DRenderer {
 
   _initPlaceholderBox() {
     const gl = this.gl;
-    // Styled 3D glass/wireframe fallback box (32 x 36 x 32) centered in X/Z, resting on y=0
-    const hw = 16, h = 34, hd = 16;
-    const c = [0.45, 0.72, 0.96, 0.34];
+    const hw = 14, h = 28, hd = 14;
+    const c = [0.45, 0.72, 0.96, 0.32];
     const faces = [
-      // Front
       [-hw, 0, hd], [hw, 0, hd], [hw, h, hd], [-hw, 0, hd], [hw, h, hd], [-hw, h, hd],
-      // Back
       [hw, 0, -hd], [-hw, 0, -hd], [-hw, h, -hd], [hw, 0, -hd], [-hw, h, -hd], [hw, h, -hd],
-      // Left
       [-hw, 0, -hd], [-hw, 0, hd], [-hw, h, hd], [-hw, 0, -hd], [-hw, h, hd], [-hw, h, -hd],
-      // Right
       [hw, 0, hd], [hw, 0, -hd], [hw, h, -hd], [hw, 0, hd], [hw, h, -hd], [hw, h, hd],
-      // Top
       [-hw, h, hd], [hw, h, hd], [hw, h, -hd], [-hw, h, hd], [hw, h, -hd], [-hw, h, -hd],
     ];
     const data = new Float32Array(faces.length * 7);
@@ -994,6 +1675,75 @@ export class HD3DRenderer {
     this._placeholderBoxGpu = { vao, vbo, count: faces.length };
   }
 
+  _uploadMeshBuilderPart(mb) {
+    const gl = this.gl;
+    const positions = new Float32Array(mb.positions);
+    const normals = new Float32Array(mb.normals);
+    const uvs = new Float32Array(mb.uvs);
+    const colors = new Float32Array(mb.colors);
+    const indices = new Uint16Array(mb.indices);
+
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+
+    const posBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+
+    const normBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, normals, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+
+    const uvBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
+
+    const colBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, colors, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 0, 0);
+
+    const idxBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+
+    gl.bindVertexArray(null);
+
+    return {
+      vao,
+      buffers: [posBuf, normBuf, uvBuf, colBuf, idxBuf],
+      indexCount: indices.length,
+      indexType: gl.UNSIGNED_SHORT,
+      triangleCount: Math.floor(indices.length / 3),
+    };
+  }
+
+  _getOrCreateCharacterRig(key) {
+    const existing = this._charRigCache.get(key);
+    if (existing) return existing;
+
+    const arch =
+      key === 'player'
+        ? PLAYER_ARCHETYPE
+        : NPC_ARCHETYPES[Math.abs(Number(key) || 0) % NPC_ARCHETYPES.length];
+    const parts = buildCharacterArchetypeBuffers(arch);
+    const rig = {
+      torso: this._uploadMeshBuilderPart(parts.torso),
+      head: this._uploadMeshBuilderPart(parts.head),
+      arm: this._uploadMeshBuilderPart(parts.arm),
+      leg: this._uploadMeshBuilderPart(parts.leg),
+    };
+    this._charRigCache.set(key, rig);
+    return rig;
+  }
+
   resize() {
     if (!this.canvas || !this.gl) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
@@ -1010,6 +1760,11 @@ export class HD3DRenderer {
     Object.assign(this.settings, opts);
     if (opts.cameraZoom !== undefined) {
       this.settings.cameraZoom = Math.max(0.45, Math.min(2.6, Number(opts.cameraZoom) || 1.0));
+    }
+    if (opts.visualStyle === 'classic' && opts.pixelFilter === undefined) {
+      this.settings.pixelFilter = 'nearest';
+    } else if (opts.visualStyle === 'natural' && opts.pixelFilter === undefined) {
+      this.settings.pixelFilter = 'sharp';
     }
     return this.getHDSettings();
   }
@@ -1052,7 +1807,7 @@ export class HD3DRenderer {
       this._lastMouseY = e.clientY;
       if (this.settings.cameraMode === 'free') {
         this._freeYaw -= dx * 0.0065;
-        this._freePitch = Math.max(0.18, Math.min(1.42, this._freePitch + dy * 0.0055));
+        this._freePitch = Math.max(0.16, Math.min(1.44, this._freePitch + dy * 0.0055));
       }
     };
     const onUp = () => {
@@ -1102,7 +1857,7 @@ export class HD3DRenderer {
       0,
       gl.RGBA,
       gl.UNSIGNED_BYTE,
-      new Uint8Array([210, 215, 224, 255])
+      new Uint8Array([215, 220, 228, 255])
     );
 
     const wrapS = texMeta.repeat_s
@@ -1219,7 +1974,7 @@ export class HD3DRenderer {
       const isWater = WATER_REGEX.test(matName);
       const rawAlpha = batch.alpha !== undefined ? batch.alpha : 31;
       const alphaNorm = rawAlpha > 1 ? Math.min(1.0, rawAlpha / 31.0) : rawAlpha;
-      const isTranslucent = alphaNorm < 0.96;
+      const isTranslucent = alphaNorm > 0.02 && alphaNorm < 0.96;
 
       gpuBatches.push({
         vao,
@@ -1228,10 +1983,10 @@ export class HD3DRenderer {
         indexType: useUint32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT,
         triangleCount: Math.floor(indices.length / 3),
         texRec,
-        alpha: alphaNorm,
+        alpha: alphaNorm <= 0.02 ? 1.0 : alphaNorm,
         isTranslucent,
         isWater,
-        cullMode: batch.cull_mode || 'back',
+        cullMode: batch.cull_mode || 'none',
       });
     }
 
@@ -1260,7 +2015,7 @@ export class HD3DRenderer {
     if (existing) return existing;
 
     const mesh = this.streamer.getBuildingMesh(modelId, isInterior, packId);
-    if (!mesh) return null; // still loading
+    if (!mesh) return null;
     if (mesh.failed) {
       const failedRec = { failed: true, batches: [] };
       this._buildingGpuCache.set(key, failedRec);
@@ -1300,15 +2055,15 @@ export class HD3DRenderer {
       const beh = t.behavior || 0;
 
       if (beh >= 0x60 && beh <= 0x6f) {
-        pushQuad(x0, z0, x1, z1, y, 0.96, 0.25, 0.85, 0.55); // Door/Warp: magenta
+        pushQuad(x0, z0, x1, z1, y, 0.96, 0.25, 0.85, 0.55);
       } else if ((beh >= 0x10 && beh <= 0x18) || (beh >= 0x94 && beh <= 0x97)) {
-        pushQuad(x0, z0, x1, z1, y, 0.12, 0.72, 0.96, 0.40); // Water: cyan
+        pushQuad(x0, z0, x1, z1, y, 0.12, 0.72, 0.96, 0.40);
       } else if (beh >= 0x38 && beh <= 0x3b) {
-        pushQuad(x0, z0, x1, z1, y, 0.98, 0.68, 0.14, 0.50); // Ledge: amber
+        pushQuad(x0, z0, x1, z1, y, 0.98, 0.68, 0.14, 0.50);
       } else if (beh >= 2 && beh <= 13) {
-        pushQuad(x0, z0, x1, z1, y, 0.16, 0.86, 0.42, 0.36); // Tall grass: emerald
+        pushQuad(x0, z0, x1, z1, y, 0.16, 0.86, 0.42, 0.36);
       } else if (!t.walkable || (t.collision & 1) !== 0) {
-        pushQuad(x0, z0, x1, z1, y, 0.95, 0.22, 0.22, 0.34); // Blocked: red
+        pushQuad(x0, z0, x1, z1, y, 0.95, 0.22, 0.22, 0.34);
       }
     }
 
@@ -1341,10 +2096,21 @@ export class HD3DRenderer {
   }
 
   // -------------------------------------------------------------------------
-  // Lighting & Camera Computation
+  // Atmosphere, Camera & Articulated 3D Character Pose Assembly
   // -------------------------------------------------------------------------
 
-  _computeAtmosphere(dt) {
+  _isInteriorActive(activeChunks) {
+    if (this.streamer && this.streamer.isInteriorMode()) return true;
+    for (const ch of activeChunks) {
+      if (ch.isInterior || ch.data?.area_info?.is_interior) return true;
+    }
+    return false;
+  }
+
+  _computeAtmosphere(dt, inInterior) {
+    if (inInterior) {
+      return INTERIOR_PRESET;
+    }
     if (this.settings.timeOfDay === 'auto') {
       this._autoCyclePhase = (this._autoCyclePhase + dt * 0.016) % 1.0;
       const stages = ['night', 'morning', 'day', 'sunset', 'night'];
@@ -1368,7 +2134,7 @@ export class HD3DRenderer {
     return TIME_PRESETS[this.settings.timeOfDay] || TIME_PRESETS.day;
   }
 
-  _updateCamera(dt, playerState) {
+  _updateCamera(dt, playerState, inInterior, activeChunks = []) {
     const px = playerState ? playerState.x : 0;
     const py = playerState ? playerState.y + (playerState.jumpHeight || 0) : 0;
     const pz = playerState ? playerState.z : 0;
@@ -1377,28 +2143,46 @@ export class HD3DRenderer {
     let targetDist, pitch, yaw, fovDeg;
 
     if (this.settings.cameraMode === 'topdown') {
-      targetDist = 360 * zoom;
-      pitch = 1.32;
+      targetDist = (inInterior ? 260 : 350) * zoom;
+      pitch = 1.30;
       yaw = 0;
       fovDeg = 38;
     } else if (this.settings.cameraMode === 'free') {
-      targetDist = 215 * zoom;
+      targetDist = (inInterior ? 175 : 210) * zoom;
       pitch = this._freePitch;
       yaw = this._freeYaw;
       fovDeg = 40;
     } else {
-      // Classic Gen 5 tilted miniature perspective
-      targetDist = 225 * zoom;
-      pitch = 0.66;
+      // Classic Gen 5 perspective — framed cleanly indoors so all room walls & furniture fit!
+      targetDist = (inInterior ? 196 : 218) * zoom;
+      pitch = inInterior ? 0.72 : 0.65;
       yaw = 0;
-      fovDeg = 33;
+      fovDeg = inInterior ? 35 : 33;
     }
 
     this.camYaw = yaw;
     this.camPitch = pitch;
 
-    const desiredTarget = [px, py + 14, pz];
-    const smooth = 1.0 - Math.exp(-Math.min(dt, 0.05) * 11.0);
+    let focusX = px;
+    let focusZ = pz;
+    // In single-room interiors, gently pull camera target toward room BMD0 center so north wall & furniture are never clipped when standing on the south doormat
+    if (inInterior && this.settings.cameraMode === 'classic' && activeChunks.length === 1) {
+      const ch = activeChunks[0];
+      const b = ch && ch.mesh3d && ch.mesh3d.bounds;
+      if (b && b.max_x > b.min_x && b.max_z > b.min_z) {
+        const roomCx = ch.worldX + (b.min_x + b.max_x) * 0.5;
+        const roomCz = ch.worldZ + (b.min_z + b.max_z) * 0.5;
+        focusX = lerp(px, roomCx, 0.38);
+        focusZ = lerp(pz, roomCz, 0.42);
+      }
+    }
+
+    const desiredTarget = [focusX, py + 13.0, focusZ];
+    const jumpDist = Math.hypot(
+      desiredTarget[0] - this.camTarget[0],
+      desiredTarget[2] - this.camTarget[2]
+    );
+    const smooth = jumpDist > 380 ? 1.0 : 1.0 - Math.exp(-Math.min(dt, 0.05) * 12.0);
     this.camTarget[0] = lerp(this.camTarget[0], desiredTarget[0], smooth);
     this.camTarget[1] = lerp(this.camTarget[1], desiredTarget[1], smooth);
     this.camTarget[2] = lerp(this.camTarget[2], desiredTarget[2], smooth);
@@ -1416,13 +2200,12 @@ export class HD3DRenderer {
     mat4Multiply(this._viewProj, this._proj, this._view);
   }
 
-  _updateLightMatrix(atmo, focusX, focusY, focusZ) {
+  _updateLightMatrix(atmo, focusX, focusY, focusZ, inInterior) {
     const s = atmo.sunDir;
     const len = Math.hypot(s[0], s[1], s[2]) || 1;
     const lx = s[0] / len, ly = s[1] / len, lz = s[2] / len;
 
-    // Texel-snap shadow frustum center to eliminate shadow swimming
-    const extent = 340;
+    const extent = inInterior ? 210 : 320;
     const texelWorld = (extent * 2) / this._shadowSize;
     const snapX = Math.round(focusX / texelWorld) * texelWorld;
     const snapZ = Math.round(focusZ / texelWorld) * texelWorld;
@@ -1433,6 +2216,139 @@ export class HD3DRenderer {
     mat4Ortho(this._lightProj, -extent, extent, -extent, extent, 20, 1100);
     mat4LookAt(this._lightView, eye, target, [0, 1, 0]);
     mat4Multiply(this._lightVP, this._lightProj, this._lightView);
+  }
+
+  /**
+   * Assemble articulated 3D draw parts (torso, head, left/right arms, left/right legs)
+   * for player and all visible NPCs so they cast real 3D shadows and receive 3D lighting.
+   */
+  _build3DCharacterDrawList(dt, playerState, activeChunks) {
+    const drawParts = [];
+    const shadowBlobs = [];
+    let charCount = 0;
+
+    const pushArticulatedCharacter = (rig, wx, wy, wz, yaw, walkPhase, isMoving, isRunning, idleSeed) => {
+      charCount++;
+      const swingAmp = isMoving ? (isRunning ? 0.85 : 0.60) : 0.0;
+      const s = isMoving ? Math.sin(walkPhase * 1.45) : 0.0;
+      const bounce = isMoving
+        ? Math.abs(Math.sin(walkPhase * 1.45)) * (isRunning ? 1.35 : 0.85)
+        : Math.sin(this._elapsed * 2.4 + idleSeed) * 0.22;
+      const lean = isMoving ? (isRunning ? 0.13 : 0.06) : 0.0;
+
+      const root = mat4Create();
+      mat4FromTranslationRotationY(root, wx, wy + bounce, wz, yaw, 1.0, 1.0, 1.0);
+
+      // Torso (slight forward lean when running)
+      const torsoMat = mat4Create();
+      mat4PartTransform(torsoMat, root, 0, 0, 0, lean, 0, 0);
+      drawParts.push({ part: rig.torso, model: torsoMat });
+
+      // Head (subtle counter-bob & idle look)
+      const headTurn = isMoving ? Math.sin(walkPhase * 0.725) * 0.05 : Math.sin(this._elapsed * 1.3 + idleSeed) * 0.08;
+      const headMat = mat4Create();
+      mat4PartTransform(headMat, root, 0, 14.0, lean * 1.5, -lean * 0.35, headTurn, 0);
+      drawParts.push({ part: rig.head, model: headMat });
+
+      // Left Arm (+X shoulder) & Right Arm (-X shoulder) swing opposite to legs
+      const leftArmMat = mat4Create();
+      mat4PartTransform(leftArmMat, root, 4.15, 12.6, 0, s * swingAmp, 0, 0.10);
+      drawParts.push({ part: rig.arm, model: leftArmMat });
+
+      const rightArmMat = mat4Create();
+      mat4PartTransform(rightArmMat, root, -4.15, 12.6, 0, -s * swingAmp, 0, -0.10);
+      drawParts.push({ part: rig.arm, model: rightArmMat });
+
+      // Left Leg (+X hip) & Right Leg (-X hip)
+      const leftLegMat = mat4Create();
+      mat4PartTransform(leftLegMat, root, 1.85, 7.0 - bounce * 0.35, 0, -s * swingAmp * 0.92, 0, 0);
+      drawParts.push({ part: rig.leg, model: leftLegMat });
+
+      const rightLegMat = mat4Create();
+      mat4PartTransform(rightLegMat, root, -1.85, 7.0 - bounce * 0.35, 0, s * swingAmp * 0.92, 0, 0);
+      drawParts.push({ part: rig.leg, model: rightLegMat });
+    };
+
+    // 1. Player 3D Articulated Trainer
+    if (playerState) {
+      const targetYaw = facingToYaw(playerState.facing || 'south');
+      if (!this._playerYawInit) {
+        this._playerYaw = targetYaw;
+        this._playerYawInit = true;
+      } else {
+        this._playerYaw = lerpAngle(
+          this._playerYaw,
+          targetYaw,
+          1.0 - Math.exp(-Math.min(dt, 0.05) * 18.0)
+        );
+      }
+
+      const jumpH = playerState.jumpHeight || 0;
+      const playerRig = this._getOrCreateCharacterRig('player');
+      pushArticulatedCharacter(
+        playerRig,
+        playerState.x,
+        playerState.y + jumpH,
+        playerState.z,
+        this._playerYaw,
+        playerState.walkPhase || 0,
+        !!playerState.isMoving,
+        !!playerState.isRunning,
+        0.0
+      );
+      shadowBlobs.push({
+        x: playerState.x,
+        y: playerState.y,
+        z: playerState.z,
+        radius: Math.max(9.0, 14.5 - jumpH * 0.22),
+      });
+    }
+
+    // 2. NPCs from active chunks (each gets a deterministic distinct outfit/hair archetype!)
+    for (const chunk of activeChunks) {
+      const npcs = chunk.events && Array.isArray(chunk.events.npcs) ? chunk.events.npcs : [];
+      for (const npc of npcs) {
+        if (
+          !chunk.isInterior &&
+          npc.matrix_x !== undefined &&
+          (npc.matrix_x !== chunk.mx || npc.matrix_y !== chunk.my)
+        ) {
+          continue;
+        }
+        const localTx = npc.local_x !== undefined ? npc.local_x : ((npc.x % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
+        const localTy = npc.local_y !== undefined ? npc.local_y : ((npc.y % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
+        const nwx = chunk.worldX - HALF_CHUNK + (localTx + 0.5) * TILE_SIZE;
+        const nwz = chunk.worldZ - HALF_CHUNK + (localTy + 0.5) * TILE_SIZE;
+        const rawElev = npc.elevation !== undefined ? npc.elevation : (npc.z || 0);
+        const nwy = rawElev > 0 && rawElev < 32 ? rawElev * 8.0 : 0;
+
+        const archIdx = Math.abs((npc.sprite_id || 0) * 31 + (npc.id || 0) * 7) % NPC_ARCHETYPES.length;
+        const npcRig = this._getOrCreateCharacterRig(archIdx);
+        const npcYaw = facingToYaw(npc.facing);
+
+        pushArticulatedCharacter(
+          npcRig,
+          nwx,
+          nwy,
+          nwz,
+          npcYaw,
+          0,
+          false,
+          false,
+          (npc.id || 0) * 1.7 + localTx * 0.5
+        );
+        shadowBlobs.push({ x: nwx, y: nwy, z: nwz, radius: 13.5 });
+      }
+    }
+
+    return { drawParts, shadowBlobs, charCount };
+  }
+
+  _resolveBuildingRotationRad(b) {
+    if (typeof b.rotation === 'number') return (b.rotation / 65536.0) * Math.PI * 2.0;
+    if (typeof b.rotation_rad === 'number') return b.rotation_rad;
+    if (typeof b.rotation_deg === 'number') return (b.rotation_deg * Math.PI) / 180.0;
+    return 0;
   }
 
   // -------------------------------------------------------------------------
@@ -1454,13 +2370,14 @@ export class HD3DRenderer {
     }
 
     this.resize();
-    const atmo = this._computeAtmosphere(clampedDt);
-    const seasonTint = SEASON_TINTS[this.settings.season] || SEASON_TINTS.spring;
-
-    this._updateCamera(clampedDt, playerState);
-    this._updateLightMatrix(atmo, this.camTarget[0], this.camTarget[1], this.camTarget[2]);
-
     const activeChunks = this.streamer ? this.streamer.getActiveChunks() : [];
+    const inInterior = this._isInteriorActive(activeChunks);
+    const atmo = this._computeAtmosphere(clampedDt, inInterior);
+    const seasonTint = inInterior ? [1.0, 1.0, 1.0] : (SEASON_TINTS[this.settings.season] || SEASON_TINTS.spring);
+
+    this._updateCamera(clampedDt, playerState, inInterior, activeChunks);
+    this._updateLightMatrix(atmo, this.camTarget[0], this.camTarget[1], this.camTarget[2], inInterior);
+
     const renderItems = [];
     const fallbackBoxes = [];
 
@@ -1474,27 +2391,36 @@ export class HD3DRenderer {
 
       if (this.settings.showBuildings && chunk.ready && Array.isArray(chunk.buildings)) {
         const defaultPack = chunk.data && chunk.data.area_info ? chunk.data.area_info.pack_id : null;
+        const defaultInt = chunk.isInterior || Boolean(chunk.data?.area_info?.is_interior);
         for (const b of chunk.buildings) {
           const bx = chunk.worldX + b.x * TILE_SIZE;
           const by = b.y * TILE_SIZE;
           const bz = chunk.worldZ + b.z * TILE_SIZE;
-          const rotRad = ((b.rotation || 0) / 65536.0) * Math.PI * 2.0;
+          const rotRad = this._resolveBuildingRotationRad(b);
+          const sx = b.scale_x ?? b.scale ?? 1.0;
+          const sy = b.scale_y ?? b.scale ?? 1.0;
+          const sz = b.scale_z ?? b.scale ?? 1.0;
           const packId = b.pack_id !== undefined && b.pack_id !== null ? b.pack_id : defaultPack;
-          const bInt = b.is_interior !== undefined && b.is_interior !== null ? !!b.is_interior : chunk.isInterior;
+          const bInt = b.is_interior !== undefined && b.is_interior !== null ? !!b.is_interior : defaultInt;
 
           const bGpu = this._ensureBuildingGpu(b.model_id, bInt, packId);
           if (bGpu && !bGpu.failed && bGpu.batches.length > 0) {
             const model = mat4Create();
-            mat4FromTranslationRotationY(model, bx, by, bz, rotRad);
+            mat4FromTranslationRotationY(model, bx, by, bz, rotRad, sx, sy, sz);
             renderItems.push({ gpu: bGpu, model, isBuilding: true });
           } else if (bGpu && bGpu.failed) {
             const model = mat4Create();
-            mat4FromTranslationRotationY(model, bx, by, bz, rotRad);
+            mat4FromTranslationRotationY(model, bx, by, bz, rotRad, sx, sy, sz);
             fallbackBoxes.push(model);
           }
         }
       }
     }
+
+    // Build articulated 3D character draw list (unless classic 2.5D mode requested)
+    const charBundle = this.settings.characters3D
+      ? this._build3DCharacterDrawList(clampedDt, playerState, activeChunks)
+      : { drawParts: [], shadowBlobs: [], charCount: 0 };
 
     let drawCalls = 0;
     let triangles = 0;
@@ -1505,16 +2431,20 @@ export class HD3DRenderer {
       else chunksRendered++;
     }
 
-    // 1. Directional Shadow Map Pass
-    if (this.settings.enableShadows && renderItems.length > 0) {
+    // -----------------------------------------------------------------------
+    // 1. 2048x2048 Directional Shadow Map Pass (World + Buildings + 3D Chibi Characters!)
+    // -----------------------------------------------------------------------
+    if (this.settings.enableShadows && (renderItems.length > 0 || charBundle.drawParts.length > 0)) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this._shadowFbo);
       gl.viewport(0, 0, this._shadowSize, this._shadowSize);
       gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.enable(gl.DEPTH_TEST);
       gl.depthMask(true);
       gl.disable(gl.BLEND);
+      // Double-sided shadow casting so tree leaves, fences & props all cast solid shadows!
+      gl.disable(gl.CULL_FACE);
       gl.enable(gl.POLYGON_OFFSET_FILL);
-      gl.polygonOffset(1.5, 2.0);
+      gl.polygonOffset(1.8, 2.6);
 
       gl.useProgram(this._shadowProg);
       gl.uniformMatrix4fv(this._shadowLoc.uLightVP, false, this._lightVP);
@@ -1528,16 +2458,37 @@ export class HD3DRenderer {
           drawCalls++;
         }
       }
+
+      for (const cp of charBundle.drawParts) {
+        gl.uniformMatrix4fv(this._shadowLoc.uModel, false, cp.model);
+        gl.bindVertexArray(cp.part.vao);
+        gl.drawElements(gl.TRIANGLES, cp.part.indexCount, cp.part.indexType, 0);
+        drawCalls++;
+      }
+
       gl.disable(gl.POLYGON_OFFSET_FILL);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
 
-    // 2. Main Screen Pass
+    // -----------------------------------------------------------------------
+    // 2. Main Scene Pass (into Post-Process FBO if Bloom or Tilt-Shift enabled)
+    // -----------------------------------------------------------------------
+    const usePostProcess =
+      this.settings.visualStyle !== 'classic' &&
+      (this.settings.enableBloom || this.settings.enableTiltShift);
+
+    if (usePostProcess) {
+      this._ensurePostProcessFbos(this.canvas.width, this.canvas.height);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this._sceneFbo);
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.clearColor(atmo.skyHorizon[0], atmo.skyHorizon[1], atmo.skyHorizon[2], 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    // 2a. Sky Dome Gradient
+    // 2a. Sky Dome (or Indoor Studio Backdrop)
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.useProgram(this._skyProg);
@@ -1545,14 +2496,16 @@ export class HD3DRenderer {
     gl.uniform3fv(this._skyLoc.uSkyHorizon, atmo.skyHorizon);
     gl.uniform3fv(this._skyLoc.uSunColor, atmo.sunColor);
     gl.uniform3fv(this._skyLoc.uSeasonTint, seasonTint);
+    gl.uniform1i(this._skyLoc.uIsInterior, inInterior ? 1 : 0);
     gl.bindVertexArray(this._skyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     drawCalls++;
 
-    // 2b. World Terrain & 3D Buildings (Opaque Pass)
+    // 2b. Opaque World Terrain & 3D Buildings (Double-Sided so foliage & props NEVER disappear!)
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
 
     const loc = this._worldLoc;
     gl.useProgram(this._worldProg);
@@ -1566,15 +2519,20 @@ export class HD3DRenderer {
     gl.uniform3fv(loc.uAmbientGround, atmo.ambientGround);
     gl.uniform3fv(loc.uFogColor, atmo.fogColor);
     gl.uniform1f(loc.uFogDensity, atmo.fogDensity);
-    gl.uniform1i(loc.uEnableFog, this.settings.enableFog ? 1 : 0);
+    gl.uniform1i(loc.uEnableFog, this.settings.enableFog && !inInterior ? 1 : 0);
     gl.uniform1i(loc.uEnableShadows, this.settings.enableShadows ? 1 : 0);
     gl.uniform1i(loc.uAnimatedWater, this.settings.animatedWater ? 1 : 0);
     gl.uniform1f(loc.uTime, this._elapsed);
     gl.uniform3fv(loc.uSeasonTint, seasonTint);
     gl.uniform1i(
+      loc.uVisualStyle,
+      this.settings.visualStyle === 'crisp' ? 1 : this.settings.visualStyle === 'classic' ? 2 : 0
+    );
+    gl.uniform1i(
       loc.uPixelFilter,
       this.settings.pixelFilter === 'nearest' ? 1 : this.settings.pixelFilter === 'linear' ? 2 : 0
     );
+    gl.uniform1i(loc.uIsCharacter, 0);
 
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this._shadowTex);
@@ -1584,11 +2542,12 @@ export class HD3DRenderer {
 
     const translucentQueue = [];
 
-    const drawBatch = (batch, isTranslucentPass) => {
+    const drawWorldBatch = (batch, isTranslucentPass) => {
       const texRec = batch.texRec;
       if (texRec && texRec.tex) {
         gl.bindTexture(gl.TEXTURE_2D, texRec.tex);
-        const wantNearest = this.settings.pixelFilter === 'nearest';
+        const wantNearest =
+          this.settings.pixelFilter === 'nearest' || this.settings.visualStyle === 'classic';
         if (texRec.ready) {
           gl.texParameteri(
             gl.TEXTURE_2D,
@@ -1608,13 +2567,6 @@ export class HD3DRenderer {
       gl.uniform1i(loc.uAlphaTest, isTranslucentPass ? 0 : 1);
       gl.uniform1i(loc.uIsWater, batch.isWater ? 1 : 0);
 
-      if (batch.cullMode === 'none') {
-        gl.disable(gl.CULL_FACE);
-      } else {
-        gl.enable(gl.CULL_FACE);
-        gl.cullFace(batch.cullMode === 'front' ? gl.FRONT : gl.BACK);
-      }
-
       gl.bindVertexArray(batch.vao);
       gl.drawElements(gl.TRIANGLES, batch.indexCount, batch.indexType, 0);
       drawCalls++;
@@ -1628,25 +2580,50 @@ export class HD3DRenderer {
           translucentQueue.push({ model: item.model, batch });
           continue;
         }
-        drawBatch(batch, false);
+        drawWorldBatch(batch, false);
       }
     }
 
-    // 2c. Translucent World Pass
+    // 2c. True 3D Volumetric Articulated Characters & NPCs (Opaque 3D Mesh Pass!)
+    if (this.settings.characters3D && charBundle.drawParts.length > 0) {
+      gl.bindTexture(gl.TEXTURE_2D, this._whiteTex);
+      gl.uniform1i(loc.uHasTex, 0);
+      gl.uniform2f(loc.uTexSize, 1, 1);
+      gl.uniform1f(loc.uAlpha, 1.0);
+      gl.uniform1i(loc.uAlphaTest, 0);
+      gl.uniform1i(loc.uIsWater, 0);
+      gl.uniform1i(loc.uIsCharacter, 1);
+
+      for (const cp of charBundle.drawParts) {
+        gl.uniformMatrix4fv(loc.uModel, false, cp.model);
+        gl.bindVertexArray(cp.part.vao);
+        gl.drawElements(gl.TRIANGLES, cp.part.indexCount, cp.part.indexType, 0);
+        drawCalls++;
+        triangles += cp.part.triangleCount;
+      }
+      gl.uniform1i(loc.uIsCharacter, 0);
+    }
+
+    // 2d. Translucent World Pass (Water, Glass, Decals)
     if (translucentQueue.length > 0) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);
       for (const entry of translucentQueue) {
         gl.uniformMatrix4fv(loc.uModel, false, entry.model);
-        drawBatch(entry.batch, true);
+        drawWorldBatch(entry.batch, true);
       }
       gl.depthMask(true);
     }
 
-    gl.disable(gl.CULL_FACE);
+    // 2e. Soft Contact Shadows under 3D Characters (or Classic 2.5D Fallback Sprites)
+    if (this.settings.characters3D) {
+      drawCalls += this._renderContactShadowsOnly(charBundle.shadowBlobs);
+    } else {
+      drawCalls += this._renderClassic25DFallback(playerState, activeChunks, atmo, seasonTint);
+    }
 
-    // 2d. Styled 3D Fallback Placeholders (only if a building model failed to load)
+    // 2f. Styled 3D Fallback Placeholders (only if a building model failed to load)
     if (fallbackBoxes.length > 0 && this._placeholderBoxGpu) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -1663,7 +2640,7 @@ export class HD3DRenderer {
       gl.depthMask(true);
     }
 
-    // 2e. Optional 32x32 Collision / Grass / Water / Warp Debug Overlay
+    // 2g. Optional 32x32 Collision / Grass / Water / Warp Debug Overlay
     if (this.settings.showCollisionOverlay) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -1682,8 +2659,61 @@ export class HD3DRenderer {
       gl.depthMask(true);
     }
 
-    // 2f. 2.5D Player & NPC Billboards + Contact Shadows
-    drawCalls += this._renderEntities(playerState, activeChunks, atmo, seasonTint);
+    // -----------------------------------------------------------------------
+    // 3. Post-Processing Pass (Half-Res Selective Bloom + Diorama Tilt-Shift DoF)
+    // -----------------------------------------------------------------------
+    if (usePostProcess) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.disable(gl.BLEND);
+
+      const w = this.canvas.width;
+      const h = this.canvas.height;
+
+      if (this.settings.enableBloom) {
+        const bw = Math.max(1, w >> 1);
+        const bh = Math.max(1, h >> 1);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this._bloomFbo);
+        gl.viewport(0, 0, bw, bh);
+        gl.useProgram(this._bloomProg);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this._sceneTex);
+        gl.uniform1i(this._bloomLoc.uSceneTex, 0);
+        gl.uniform2f(this._bloomLoc.uTexelSize, 1.0 / w, 1.0 / h);
+        gl.bindVertexArray(this._postVao);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        drawCalls++;
+      }
+
+      // Composite to screen
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, w, h);
+      gl.useProgram(this._compositeProg);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this._sceneTex);
+      gl.uniform1i(this._compositeLoc.uSceneTex, 0);
+
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this._bloomTex);
+      gl.uniform1i(this._compositeLoc.uBloomTex, 1);
+
+      gl.uniform2f(this._compositeLoc.uTexelSize, 1.0 / w, 1.0 / h);
+      gl.uniform1i(this._compositeLoc.uEnableBloom, this.settings.enableBloom ? 1 : 0);
+      const allowTilt =
+        this.settings.enableTiltShift &&
+        this.settings.cameraMode === 'classic';
+      gl.uniform1i(this._compositeLoc.uEnableTiltShift, allowTilt ? 1 : 0);
+      gl.uniform1f(this._compositeLoc.uTiltShiftStrength, inInterior ? 0.35 : 0.85);
+
+      gl.bindVertexArray(this._postVao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      drawCalls++;
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+    }
 
     gl.bindVertexArray(null);
 
@@ -1697,35 +2727,56 @@ export class HD3DRenderer {
       triangles,
       chunksRendered,
       buildingsRendered,
+      characters3DRendered: charBundle.charCount,
       texturesLoaded,
       fps: this._currentFps,
     };
     return this._stats;
   }
 
-  _renderEntities(playerState, activeChunks, atmo, seasonTint) {
+  _renderContactShadowsOnly(shadowBlobs) {
+    if (!shadowBlobs || shadowBlobs.length === 0) return 0;
     const gl = this.gl;
     let calls = 0;
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.useProgram(this._spriteProg);
+    gl.uniformMatrix4fv(this._spriteLoc.uViewProj, false, this._viewProj);
+    gl.bindVertexArray(this._spriteVao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this._contactShadowTex);
+    gl.uniform1i(this._spriteLoc.uTex, 0);
+    gl.uniform3f(this._spriteLoc.uCamRight, 1, 0, 0);
+    gl.uniform3f(this._spriteLoc.uCamUp, 0, 0, 1);
+    gl.uniform4f(this._spriteLoc.uUvRect, 0, 0, 1, 1);
+    gl.uniform3f(this._spriteLoc.uTint, 1, 1, 1);
+    gl.uniform1f(this._spriteLoc.uAlpha, 0.72);
 
-    // Compute camera right vector + tilted Y-billboard up vector (authentic Gen 5 2.5D look)
+    for (const b of shadowBlobs) {
+      gl.uniform3f(this._spriteLoc.uWorldPos, b.x, b.y + 0.45, b.z - b.radius * 0.5);
+      gl.uniform2f(this._spriteLoc.uSize, b.radius, b.radius);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      calls++;
+    }
+    gl.depthMask(true);
+    return calls;
+  }
+
+  _renderClassic25DFallback(playerState, activeChunks, atmo, seasonTint) {
+    const gl = this.gl;
+    let calls = 0;
     const camRight = [this._view[0], this._view[4], this._view[8]];
     const viewForward = [-this._view[2], -this._view[6], -this._view[10]];
-    // Tilt sprite ~22 deg toward camera so it looks crisp even from tilted/topdown angles
     const tilt = this.settings.cameraMode === 'topdown' ? 0.52 : 0.24;
-    let upX = -viewForward[0] * tilt;
-    let upY = 1.0;
-    let upZ = -viewForward[2] * tilt;
+    let upX = -viewForward[0] * tilt, upY = 1.0, upZ = -viewForward[2] * tilt;
     const upLen = Math.hypot(upX, upY, upZ) || 1;
     const camUp = [upX / upLen, upY / upLen, upZ / upLen];
 
-    // Ground plane right/forward vectors for flat contact shadow
-    const shadowRight = [1, 0, 0];
-    const shadowForward = [0, 0, 1];
-
     const entityTint = [
-      (atmo.ambientSky[0] * 0.55 + atmo.sunColor[0] * atmo.sunIntensity * 0.55) * seasonTint[0],
-      (atmo.ambientSky[1] * 0.55 + atmo.sunColor[1] * atmo.sunIntensity * 0.55) * seasonTint[1],
-      (atmo.ambientSky[2] * 0.55 + atmo.sunColor[2] * atmo.sunIntensity * 0.55) * seasonTint[2],
+      Math.min(1.1, (atmo.ambientSky[0] * 0.6 + atmo.sunColor[0] * 0.5) * seasonTint[0]),
+      Math.min(1.1, (atmo.ambientSky[1] * 0.6 + atmo.sunColor[1] * 0.5) * seasonTint[1]),
+      Math.min(1.1, (atmo.ambientSky[2] * 0.6 + atmo.sunColor[2] * 0.5) * seasonTint[2]),
     ];
 
     gl.enable(gl.BLEND);
@@ -1736,114 +2787,58 @@ export class HD3DRenderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(this._spriteLoc.uTex, 0);
 
-    const drawBillboard = (wx, wy, wz, width, height, tex, uvRect, tint, alpha = 1.0) => {
+    const drawSprite = (wx, wy, wz, w, h, tex, col, row) => {
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.uniform3f(this._spriteLoc.uWorldPos, wx, wy, wz);
-      gl.uniform2f(this._spriteLoc.uSize, width, height);
+      gl.uniform2f(this._spriteLoc.uSize, w, h);
       gl.uniform3fv(this._spriteLoc.uCamRight, camRight);
       gl.uniform3fv(this._spriteLoc.uCamUp, camUp);
-      gl.uniform4fv(this._spriteLoc.uUvRect, uvRect);
-      gl.uniform3fv(this._spriteLoc.uTint, tint);
-      gl.uniform1f(this._spriteLoc.uAlpha, alpha);
+      gl.uniform4f(this._spriteLoc.uUvRect, col / 3, row / 4, 1 / 3, 1 / 4);
+      gl.uniform3fv(this._spriteLoc.uTint, entityTint);
+      gl.uniform1f(this._spriteLoc.uAlpha, 1.0);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
       calls++;
     };
 
-    const drawContactShadow = (wx, wy, wz, radius) => {
-      gl.depthMask(false);
-      gl.bindTexture(gl.TEXTURE_2D, this._contactShadowTex);
-      gl.uniform3f(this._spriteLoc.uWorldPos, wx, wy + 0.55, wz - radius * 0.5);
-      gl.uniform2f(this._spriteLoc.uSize, radius, radius);
-      gl.uniform3fv(this._spriteLoc.uCamRight, shadowRight);
-      gl.uniform3fv(this._spriteLoc.uCamUp, shadowForward);
-      gl.uniform4f(this._spriteLoc.uUvRect, 0, 0, 1, 1);
-      gl.uniform3f(this._spriteLoc.uTint, 1, 1, 1);
-      gl.uniform1f(this._spriteLoc.uAlpha, 0.85);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-      gl.depthMask(true);
-      calls++;
-    };
-
-    // Draw NPCs from active chunks' events.npcs
     for (const chunk of activeChunks) {
       const npcs = chunk.events && Array.isArray(chunk.events.npcs) ? chunk.events.npcs : [];
       for (const npc of npcs) {
-        if (
-          !chunk.isInterior &&
-          npc.matrix_x !== undefined &&
-          (npc.matrix_x !== chunk.mx || npc.matrix_y !== chunk.my)
-        ) {
-          continue;
-        }
+        if (!chunk.isInterior && npc.matrix_x !== undefined && (npc.matrix_x !== chunk.mx || npc.matrix_y !== chunk.my)) continue;
         const localTx = npc.local_x !== undefined ? npc.local_x : ((npc.x % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
         const localTy = npc.local_y !== undefined ? npc.local_y : ((npc.y % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
         const nwx = chunk.worldX - HALF_CHUNK + (localTx + 0.5) * TILE_SIZE;
         const nwz = chunk.worldZ - HALF_CHUNK + (localTy + 0.5) * TILE_SIZE;
-        const rawElev = npc.elevation !== undefined ? npc.elevation : (npc.z || 0);
+        const rawElev = npc.elevation !== undefined ? npc.elevation : 0;
         const nwy = rawElev > 0 && rawElev < 32 ? rawElev * 8.0 : 0;
-
-        drawContactShadow(nwx, nwy, nwz, 15.0);
-        const dirRow = this._facingToRow(npc.facing);
-        drawBillboard(
-          nwx,
-          nwy + 0.5,
-          nwz,
-          18.0,
-          27.0,
-          this._npcTex,
-          [1 / 3, dirRow / 4, 1 / 3, 1 / 4],
-          entityTint,
-          1.0
-        );
+        drawSprite(nwx, nwy + 0.5, nwz, 18, 27, this._npcFallbackTex, 1, this._facingToRow(npc.facing));
       }
     }
 
-    // Draw Player 2.5D Sprite
     if (playerState) {
-      const jumpH = playerState.jumpHeight || 0;
-      const shadowScale = Math.max(10.0, 17.0 - jumpH * 0.25);
-      drawContactShadow(playerState.x, playerState.y, playerState.z, shadowScale);
-
-      const dirRow = this._facingToRow(playerState.facing || 'south');
-      let frameCol = 1;
-      if (playerState.isMoving) {
-        const step = Math.floor(playerState.walkPhase) % 4;
-        frameCol = step === 0 ? 0 : step === 2 ? 2 : 1;
-      }
-
-      drawBillboard(
+      const step = playerState.isMoving ? (Math.floor(playerState.walkPhase) % 4) : 1;
+      const col = step === 0 ? 0 : step === 2 ? 2 : 1;
+      drawSprite(
         playerState.x,
-        playerState.y + jumpH + 0.5,
+        playerState.y + (playerState.jumpHeight || 0) + 0.5,
         playerState.z,
-        19.0,
+        19,
         28.5,
-        this._playerTex,
-        [frameCol / 3, dirRow / 4, 1 / 3, 1 / 4],
-        entityTint,
-        1.0
+        this._playerFallbackTex,
+        col,
+        this._facingToRow(playerState.facing)
       );
     }
-
     return calls;
   }
 
   _facingToRow(facing) {
-    // Accept both string directions and Gen 5 numeric facing (0=north, 1=south, 2=west, 3=east)
-    let dirName = facing;
-    if (typeof facing === 'number') {
-      dirName = facing === 0 ? 'north' : facing === 2 ? 'west' : facing === 3 ? 'east' : 'south';
-    }
-    // Map world facing relative to camera yaw (in free camera mode)
-    const dirAngles = { south: 0, west: Math.PI * 0.5, north: Math.PI, east: -Math.PI * 0.5 };
-    let angle = (dirAngles[dirName] ?? 0) - this.camYaw;
-    // Normalize to [-PI, PI]
+    let angle = facingToYaw(facing) - this.camYaw;
     while (angle > Math.PI) angle -= Math.PI * 2;
     while (angle < -Math.PI) angle += Math.PI * 2;
-
-    if (angle >= -Math.PI * 0.25 && angle < Math.PI * 0.25) return 0; // south (facing camera)
-    if (angle >= Math.PI * 0.25 && angle < Math.PI * 0.75) return 2;  // west
-    if (angle >= -Math.PI * 0.75 && angle < -Math.PI * 0.25) return 3; // east
-    return 1; // north (away from camera)
+    if (angle >= -Math.PI * 0.25 && angle < Math.PI * 0.25) return 0;
+    if (angle >= Math.PI * 0.25 && angle < Math.PI * 0.75) return 3;
+    if (angle >= -Math.PI * 0.75 && angle < -Math.PI * 0.25) return 2;
+    return 1;
   }
 
   getStats() {
@@ -1859,15 +2854,16 @@ export class HD3DRenderer {
     const gl = this.gl;
     if (!gl) return;
 
-    for (const rec of this._chunkGpuCache.values()) {
-      this._disposeBatchList(rec.batches);
-    }
+    for (const rec of this._chunkGpuCache.values()) this._disposeBatchList(rec.batches);
     this._chunkGpuCache.clear();
 
-    for (const rec of this._buildingGpuCache.values()) {
-      this._disposeBatchList(rec.batches);
-    }
+    for (const rec of this._buildingGpuCache.values()) this._disposeBatchList(rec.batches);
     this._buildingGpuCache.clear();
+
+    for (const rig of this._charRigCache.values()) {
+      this._disposeBatchList([rig.torso, rig.head, rig.arm, rig.leg]);
+    }
+    this._charRigCache.clear();
 
     for (const rec of this._overlayGpuCache.values()) {
       if (rec.vao) gl.deleteVertexArray(rec.vao);
@@ -1882,6 +2878,11 @@ export class HD3DRenderer {
 
     if (this._shadowFbo) gl.deleteFramebuffer(this._shadowFbo);
     if (this._shadowTex) gl.deleteTexture(this._shadowTex);
+    if (this._sceneFbo) gl.deleteFramebuffer(this._sceneFbo);
+    if (this._sceneTex) gl.deleteTexture(this._sceneTex);
+    if (this._sceneDepthRb) gl.deleteRenderbuffer(this._sceneDepthRb);
+    if (this._bloomFbo) gl.deleteFramebuffer(this._bloomFbo);
+    if (this._bloomTex) gl.deleteTexture(this._bloomTex);
     this.gl = null;
   }
 }
