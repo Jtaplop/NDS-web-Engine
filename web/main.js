@@ -100,7 +100,7 @@ async function fetchJson(url) {
   return res.json();
 }
 
-class RunnerApp {
+export class RunnerApp {
   constructor() {
     this.canvas = document.getElementById('game-canvas');
     this.elBootOverlay = document.getElementById('boot-overlay');
@@ -146,6 +146,7 @@ class RunnerApp {
     this._hoveredPartyIdx = -1;
     this.stepsSinceBattle = 0;
     this._encounterPending = false;
+    this._encounterRates = new Map();
     this.lastHudChunkId = null;
     this.errors = [];
 
@@ -236,12 +237,19 @@ class RunnerApp {
 
       this.physics = new OverworldPhysics(this.streamer, {
         npcManager: this.npcManager,
+        canRun: () => this.story.getState().flags.hasRunningShoes,
+        canEnterTile: ({ mx, my, tileX, tileY }) =>
+          this._canTravel(this.streamer.getMatrixCell(mx, my)?.chunk_id, tileX, tileY),
         onWarp: (warp) => this.handleWarp(warp),
         onZoneChange: (zoneInfo) => {
           if (zoneInfo?.locationName) {
             this.showToast(zoneInfo.locationName, 1600);
           }
-          this.story.onEnterZone(zoneInfo);
+          const scene = this.story.onEnterZone(zoneInfo);
+          if (scene) this.openDialogueSequence(scene);
+          if (zoneInfo.matrixId === 0 && this.story.getState().flags.didCatchLesson && zoneInfo.headerId != null) {
+            this._getEncounterRates(zoneInfo.headerId, this._seasonIndex());
+          }
           this._refreshZoneHud();
         },
         onStep: () => {
@@ -256,22 +264,7 @@ class RunnerApp {
 
       this.battleUI = new BattleUI({
         story: this.story,
-        onBattleEnd: (res) => {
-          this.stepsSinceBattle = 0;
-          this.physics?.clearInputs();
-          if (res?.outcome === 'win' && res.isTrainer) {
-            this.story.markTrainerDefeated(res.trainerName);
-          }
-          this.saveGame(false);
-          this._renderPartyHud();
-          this.ui?.refreshStoryUI();
-
-          if (res?.outcome === 'caught' && res.enemy?.name) {
-            this.showToast(`¡${res.enemy.name} atrapado!`, 2400);
-          } else if (res?.leveledUp) {
-            this.showToast('¡Tu Pokémon subió de nivel!', 2400);
-          }
-        },
+        onBattleEnd: (result) => this._onBattleEnd(result),
       });
 
       this.ui = new SecondScreenUI({
@@ -340,31 +333,11 @@ class RunnerApp {
       }
     }
 
-    const house2f = this.status?.story_locations?.house_2f;
-    if (house2f && typeof house2f.matrix_id === 'number') {
-      const mx = house2f.mx ?? 0;
-      const my = house2f.my ?? 0;
-      const tx = house2f.tile_x ?? 5;
-      const ty = house2f.tile_y ?? 5;
-      await this.streamer.loadMatrix(house2f.matrix_id, mx, my, house2f.header_id);
-      this.physics.teleportTo(mx, my, tx, ty, 'south');
-      this._refreshZoneHud();
-      return;
-    }
-
-    const start = this.status?.start || this.status?.spawn || {};
-    const startChunkId = start.chunk_id ?? this.status?.start_chunk_id ?? 0;
-    const cell = this.streamer.findMatrixCellForChunk(startChunkId);
-    const mx = start.matrix_x ?? start.mx ?? cell?.x ?? 24;
-    const my = start.matrix_y ?? start.my ?? cell?.y ?? 23;
-
-    await this.streamer.loadMatrix(start.matrix_id ?? 0, mx, my, start.header_id);
-
-    const walkable = await this.streamer.findWalkableTile(startChunkId);
-    const tileX = start.tile_x ?? walkable?.tileX ?? 15;
-    const tileY = start.tile_y ?? walkable?.tileY ?? 15;
-
-    this.physics.teleportTo(mx, my, tileX, tileY, 'south');
+    const house = this.status?.story_locations?.house_2f || {};
+    const mx = house.mx ?? 0;
+    const my = house.my ?? 0;
+    await this.streamer.loadMatrix(house.matrix_id ?? 40, mx, my, house.header_id ?? 391);
+    this.physics.teleportTo(mx, my, house.tile_x ?? 5, house.tile_y ?? 5, 'south');
     this._refreshZoneHud();
   }
 
@@ -378,7 +351,9 @@ class RunnerApp {
     });
 
     this.elBtnOpenDs?.addEventListener('click', () => {
-      if (!this.isTransitioning) this.ui?.toggle('home');
+      if (!this.isTransitioning && !this.dialogueOpen && !this._encounterPending && !this.battleUI?.isActive) {
+        this.ui?.toggle('home');
+      }
     });
 
     this.elBtnHideHints?.addEventListener('click', () => {
@@ -391,10 +366,14 @@ class RunnerApp {
     });
 
     window.addEventListener('keydown', (e) => {
-      if (this.isTransitioning) return;
+      if (this.isTransitioning || this._encounterPending) return;
       const targetTag = e.target?.tagName;
       const isTyping = targetTag === 'INPUT' || targetTag === 'TEXTAREA';
 
+      if (this._dialogueQueue?.battleId && (e.code === 'Escape' || e.code === 'Tab')) {
+        e.preventDefault();
+        return;
+      }
       if (e.code === 'Escape') {
         if (this.battleUI?.isActive) return;
         e.preventDefault();
@@ -543,6 +522,7 @@ class RunnerApp {
         slot.addEventListener('mouseenter', () => this._showPartyTooltip(i));
         slot.addEventListener('mouseleave', () => this._hidePartyTooltip());
         slot.addEventListener('click', () => {
+          if (this.dialogueOpen || this.isTransitioning || this._encounterPending || this.battleUI?.isActive) return;
           this._hidePartyTooltip();
           this.ui?.open('team');
         });
@@ -636,7 +616,7 @@ class RunnerApp {
      Minimalist Sandy-Cream Multi-Page Dialogue & Story Choices
      ======================================================================== */
   interactNpc() {
-    if (!this.ready || this.isTransitioning || this.battleUI?.isActive || this.ui?.isOpen) {
+    if (!this.ready || this.isTransitioning || this._encounterPending || this.dialogueOpen || this.battleUI?.isActive || this.ui?.isOpen) {
       return null;
     }
     const playerState = this.physics?.getState();
@@ -644,24 +624,12 @@ class RunnerApp {
     if (!res) return null;
 
     const zoneInfo = this.streamer?.getCurrentZoneInfo(playerState.x, playerState.z);
-    const npcChunk = this.streamer?.getChunkAtMatrix(res.npc.mx, res.npc.my);
-    const rawNpcs = npcChunk?.events?.npcs || zoneInfo?.npcs || [];
-    const rawNpc =
-      rawNpcs.find((n) => n && n.id === res.npc.id && (n.local_x === res.npc.tx || n.sprite_id === res.npc.spriteId)) ||
-      rawNpcs.find((n) => n && n.id === res.npc.id) ||
-      null;
-    const enrichedNpc = {
-      ...res.npc,
-      scriptId: rawNpc?.script_id ?? null,
-      dialogues: Array.isArray(rawNpc?.dialogues) ? rawNpc.dialogues : [],
-    };
-
     const seq = this.story.resolveInteraction({
-      npc: enrichedNpc,
+      npc: res.npc,
       text: res.text,
-      zoneInfo,
+      zoneInfo: { ...zoneInfo, chunkId: res.npc.chunkId, headerId: res.npc.headerId ?? zoneInfo?.headerId },
     });
-    this._activeDialogue = { ...res, npc: enrichedNpc, sequence: seq };
+    this._activeDialogue = { ...res, sequence: seq };
     this.openDialogueSequence(seq);
     return res;
   }
@@ -675,6 +643,7 @@ class RunnerApp {
     this._dialoguePageIdx = 0;
     this._renderDialoguePage();
     this.elDialogueBox?.classList.remove('hidden');
+    if (seq.context !== 'npc') this.saveGame(false);
   }
 
   _hasActiveChoices() {
@@ -728,46 +697,24 @@ class RunnerApp {
       this._renderDialoguePage();
       return;
     }
+    const battleId = this._dialogueQueue?.battleId;
     this.closeDialogue();
+    if (battleId) this.battleUI?.start(this.story.getTrainerEncounter(battleId));
   }
 
   _handleDialogueChoice(value) {
+    if (!this._hasActiveChoices() || !this._dialogueQueue.choices.some((choice) => choice.value === value)) return;
     if (value.startsWith('starter_')) {
       const key = value.replace('starter_', '');
       const mon = this.chooseStarter(key);
       if (mon) {
-        this.openDialogueSequence({
-          context: 'bel_challenge',
-          pages: [
-            {
-              speaker: 'Bel',
-              text: `¡Has elegido a ${mon.name}! ¡Qué ilusión! ¿Qué te parece si estrenamos nuestros Pokémon con un combate amistoso ahora mismo?`,
-            },
-          ],
-          choices: [
-            { label: 'Sí, combatir con Bel', value: 'battle_bel' },
-            { label: 'Explorar primero', value: 'skip_bel' },
-          ],
-        });
+        this.openDialogueSequence(this.story.trainerChallenge('beatBel2F'));
       }
       return;
     }
 
-    if (value === 'battle_bel') {
-      this.closeDialogue();
-      this.battleUI?.start(this.story.getBelRivalEncounter());
-      return;
-    }
-
-    if (value === 'battle_n') {
-      this.closeDialogue();
-      this.battleUI?.start(this.story.getNTerracotaEncounter());
-      return;
-    }
-
     if (value === 'heal_yes') {
-      this.story.markHealedAtCenter();
-      this.saveGame(false);
+      this.story.markHealedAtCenter(this._dialogueQueue.zoneInfo);
       this.openDialogueSequence({
         pages: [
           {
@@ -791,6 +738,20 @@ class RunnerApp {
       this.showToast(`¡${mon.name} se ha unido a tu equipo!`, 2400);
     }
     return mon;
+  }
+
+  _onBattleEnd(result) {
+    this.stepsSinceBattle = 0;
+    this.physics?.clearInputs();
+    if (result.outcome === 'win' && result.battleId) {
+      const scene = this.story.markTrainerDefeated(result.battleId);
+      if (scene) this.openDialogueSequence(scene);
+    }
+    this.saveGame(false);
+    this._renderPartyHud();
+    this.ui?.refreshStoryUI();
+    if (result.outcome === 'caught') this.showToast(`¡${result.enemy.name} atrapado!`, 2400);
+    else if (result.leveledUp) this.showToast('¡Tu Pokémon subió de nivel!', 2400);
   }
 
   closeDialogue() {
@@ -850,7 +811,7 @@ class RunnerApp {
     const seasonKey = this.renderer?.getHDSettings()?.season || 'spring';
     const seasonLabel = SEASON_LABELS[seasonKey] || 'Primavera';
     this._setHudText(this.elClock, 'clock', this.story.getClockString(seasonLabel));
-    this._setHudText(this.elMoney, 'money', `$${this.story.getState().money ?? 3000}`);
+    this._setHudText(this.elMoney, 'money', `$${this.story.getState().money ?? 0}`);
   }
 
   async _withWarpFade(fn) {
@@ -869,11 +830,21 @@ class RunnerApp {
       this.elWarpFade?.classList.remove('active');
       this.isTransitioning = false;
       this._refreshZoneHud();
+      if (this.dialogueOpen) this.saveGame(false);
     }
+  }
+
+  _canTravel(toChunk, tileX, tileY) {
+    const { mx, my } = this.physics;
+    const fromChunk = this.streamer.getMatrixCell(mx, my)?.chunk_id;
+    const scene = this.story.getStepBlock(fromChunk, toChunk, tileX, tileY);
+    if (scene) this.openDialogueSequence(scene);
+    return !scene;
   }
 
   async handleWarp(warp) {
     if (warp?.dest_chunk_id == null || this.isTransitioning) return;
+    if (!this._canTravel(warp.dest_chunk_id, warp.dest_local_x, warp.dest_local_y)) return;
     const {
       dest_header_id: activeHeaderId,
       dest_matrix_id: matrixId,
@@ -922,7 +893,7 @@ class RunnerApp {
 
     this.story.tickPlayTime(clampedDt);
 
-    if (!this.isTransitioning && !this.battleUI?.isActive && this.physics && this.renderer) {
+    if (!this.isTransitioning && !this._encounterPending && !this.battleUI?.isActive && this.physics && this.renderer) {
       this._accumulator += clampedDt;
       const yaw = this.renderer.getCameraYaw ? this.renderer.getCameraYaw() : 0;
       let subSteps = 0;
@@ -980,51 +951,59 @@ class RunnerApp {
     }
   }
 
+  _seasonIndex() {
+    return { spring: 0, summer: 1, autumn: 2, winter: 3 }[this.renderer?.getHDSettings()?.season] ?? 0;
+  }
+
+  _getEncounterRates(headerId, season) {
+    const key = `${headerId}:${season}`;
+    if (!this._encounterRates.has(key)) {
+      this._encounterRates.set(key, null);
+      fetchJson(`/api/encounters/${headerId}?season=${season}`).then((data) => {
+        // The API uses Ruta 1 as its last resort for maps without an encounter table.
+        const borrowedRoute1 = data.is_fallback && data.resolved_header_id === 317 && headerId !== 317;
+        this._encounterRates.set(key, borrowedRoute1 ? {} : data.rates);
+      }).catch(() => this._encounterRates.delete(key));
+    }
+    return this._encounterRates.get(key);
+  }
+
   _onPlayerStep(st) {
-    if (this.isTransitioning || this._encounterPending || this.battleUI?.isActive || this.ui?.isOpen) {
+    if (this.isTransitioning || this.dialogueOpen || this._encounterPending || this.battleUI?.isActive || this.ui?.isOpen) return;
+    const zone = this.streamer.getCurrentZoneInfo(st.x, st.z);
+    const scene = this.story.onStep(zone);
+    if (scene) {
+      this.openDialogueSequence(scene);
       return;
     }
     this.stepsSinceBattle++;
-
-    const zoneInfo = this.streamer?.getCurrentZoneInfo(st.x, st.z);
-    const zName = (zoneInfo?.locationName || '').toLowerCase();
-    const isCave = zName.includes('cueva') || zName.includes('monte') || zName.includes('calle victoria');
-    const tile = this.streamer?.getTileAt(st.mx, st.my, st.tileX, st.tileY);
-    const beh = tile?.behavior || 0;
-    const isWaterTile = (beh >= 0x10 && beh <= 0x18) || (beh >= 0x94 && beh <= 0x97);
-    const isSurf = st.isSurfing === true || isWaterTile;
-    if ((!st.inTallGrass && !isCave && !isSurf) || !this.story.getParty().length) return;
-
-    if (this.stepsSinceBattle >= 3 && Math.random() < 0.14) {
-      const terrain = isSurf ? 'surf' : (isCave ? 'cave' : 'grass');
-      this.triggerWildEncounter(terrain);
+    if (!this.story.getState().flags.didCatchLesson || !this.story.getParty().length || zone.headerId == null) return;
+    const isCave = /cueva|monte|calle victoria/i.test(zone.locationName);
+    if (!st.isSurfing && !st.inTallGrass && !isCave) return;
+    const terrain = st.isSurfing ? 'surf' : 'grass'; // Caves also use the ROM's grass table.
+    const season = this._seasonIndex();
+    const rates = this._getEncounterRates(zone.headerId, season);
+    if (this.stepsSinceBattle >= 3 && rates?.[terrain] > 0 && Math.random() * 100 < rates[terrain]) {
+      this.triggerWildEncounter(terrain, zone.headerId, season);
     }
   }
 
-  async triggerWildEncounter(terrain = 'grass') {
-    if (this._encounterPending || this.battleUI?.isActive) return;
+  async triggerWildEncounter(terrain, headerId, seasonIdx) {
+    if (this._encounterPending || this.battleUI?.isActive || headerId == null) return;
     this._encounterPending = true;
     this.closeDialogue();
     this._hidePartyTooltip();
     this.physics?.clearInputs();
 
     try {
-      const st = this.physics?.getState();
-      const zoneInfo = st ? this.streamer?.getCurrentZoneInfo(st.x, st.z) : null;
-      const headerId = zoneInfo?.headerId ?? 317;
-      const seasonMap = { spring: 0, summer: 1, autumn: 2, winter: 3 };
-      const seasonIdx = seasonMap[this.renderer?.getHDSettings()?.season] ?? 0;
-
       this.elEncounterFlash?.classList.add('active');
-      const wildPromise = fetchJson(
+      const [wildData] = await Promise.all([fetchJson(
         `/api/battle/wild?header_id=${encodeURIComponent(headerId)}&terrain=${encodeURIComponent(terrain)}&season=${seasonIdx}`
-      );
-      await sleep(120);
+      ), sleep(120)]);
       this.elEncounterFlash?.classList.remove('active');
       await sleep(90);
       this.elEncounterFlash?.classList.add('active');
 
-      const wildData = await wildPromise;
       await sleep(110);
       this.elEncounterFlash?.classList.remove('active');
 
@@ -1041,5 +1020,4 @@ class RunnerApp {
   }
 }
 
-const app = new RunnerApp();
-app.boot();
+if (typeof document !== 'undefined') new RunnerApp().boot();

@@ -56,7 +56,7 @@
             <path d="M14.5 9a2.5 2.5 0 0 0-5 0c0 2 5 1.5 5 4a2.5 2.5 0 0 1-5 0"></path>
             <path d="M12 6v12"></path>
           </svg>
-          <span id="hud-money" class="mono">$3000</span>
+          <span id="hud-money" class="mono">$0</span>
         </div>
       </section>
 
@@ -83,7 +83,7 @@
     <!-- Bottom-Center: Compact Control Hint Bar (Hidden by Default, toggle via H) -->
     <section id="hud-controls" class="hidden" aria-label="Atajos de teclado">
       <div class="hint-item"><kbd>WASD</kbd><span>Mover</span></div>
-      <div class="hint-item"><kbd>Shift</kbd><span>Correr</span></div>
+      <div class="hint-item"><kbd>Shift</kbd><span>Correr con Deportivas</span></div>
       <div class="hint-item"><kbd>E</kbd><span>Hablar</span></div>
       <div class="hint-item"><kbd>Tab</kbd><span>Menú</span></div>
       <div class="hint-item"><kbd>C</kbd><span>Cámara</span></div>
@@ -122,7 +122,7 @@
       <div class="pm-header-right">
         <div class="pm-money-block">
           <span class="pm-money-label">DINERO</span>
-          <span id="pm-money" class="pm-money-val mono">$3000</span>
+          <span id="pm-money" class="pm-money-val mono">$0</span>
         </div>
         <button type="button" id="btn-close-ds" class="pm-back-esc-btn" aria-label="Cerrar menú">
           <span>Atrás</span>
@@ -203,7 +203,7 @@
               </span>
               <span class="pm-item-text">
                 <span class="pm-item-name">Pokédex</span>
-                <span class="pm-item-sub" id="pm-home-dex-sub">0 atrapados</span>
+                <span class="pm-item-sub" id="pm-home-dex-sub">Pendiente de recibir</span>
               </span>
               <kbd class="pm-item-key">4</kbd>
             </button>
@@ -220,7 +220,7 @@
               </span>
               <span class="pm-item-text">
                 <span class="pm-item-name">Mapa</span>
-                <span class="pm-item-sub">Teselia</span>
+                <span class="pm-item-sub" id="pm-home-map-sub">Pendiente de recibir</span>
               </span>
               <kbd class="pm-item-key">M</kbd>
             </button>
@@ -303,7 +303,7 @@
       <section class="ds-panel" id="panel-bag" data-panel="bag">
         <div class="subpanel-top-row">
           <span class="subpanel-desc">Objetos curativos, Poké Balls y objetos clave de tu aventura.</span>
-          <span id="bag-money-badge" class="pm-count-pill mono">$3000</span>
+          <span id="bag-money-badge" class="pm-count-pill mono">$0</span>
         </div>
         <div id="bag-grid" class="bag-grid"></div>
       </section>

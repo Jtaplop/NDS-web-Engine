@@ -680,6 +680,7 @@ export class SecondScreenUI {
     this.elHomeTeamSub = document.getElementById('pm-home-team-sub');
     this.elHomeBagSub = document.getElementById('pm-home-bag-sub');
     this.elHomeDexSub = document.getElementById('pm-home-dex-sub');
+    this.elHomeMapSub = document.getElementById('pm-home-map-sub');
     this.elObjectiveText = document.getElementById('pm-objective-text');
     this.elBtnSave = document.getElementById('btn-pm-save');
     this.elBtnExit = document.getElementById('btn-pm-exit');
@@ -842,7 +843,7 @@ export class SecondScreenUI {
   }
 
   open(tab = 'home') {
-    this.setTab(tab || 'home');
+    if (!this.setTab(tab || 'home')) return;
     this.isOpen = true;
     this.refreshStoryUI();
     this.elPopup?.classList.remove('hidden');
@@ -865,8 +866,17 @@ export class SecondScreenUI {
     else this.open(tab);
   }
 
+  _viewLocked(tabId) {
+    const flags = this.story?.getState().flags;
+    return (tabId === 'pokedex' && !flags?.hasPokedex) || (tabId === 'map' && !flags?.hasTownMap);
+  }
+
   setTab(tabId) {
-    if (!tabId) return;
+    if (!tabId) return false;
+    if (this._viewLocked(tabId)) {
+      this.callbacks.onToast?.(tabId === 'map' ? 'Aún no tienes el Mapa de Teselia.' : 'Aún no tienes la Pokédex.');
+      return false;
+    }
     const resolved = tabId === 'options' ? 'graphics' : tabId;
     this.activeTab = resolved;
 
@@ -890,6 +900,7 @@ export class SecondScreenUI {
     if (resolved === 'bag') this._renderBagSubview();
     if (resolved === 'trainer') this._renderTrainerSubview();
     if (resolved === 'pokedex') this._renderPokedexSubview();
+    return true;
   }
 
   _startMapAnimation() {
@@ -916,7 +927,10 @@ export class SecondScreenUI {
     if (!this.story) return;
     const st = this.story.getState();
     const dex = this.story.getPokedexCounts();
-    const moneyText = `$${st.money ?? 3000}`;
+    const moneyText = `$${st.money ?? 0}`;
+    for (const button of this.elMenuButtons) {
+      button.disabled = this._viewLocked(button.dataset.openView);
+    }
 
     if (this.elMoney) this.elMoney.textContent = moneyText;
     if (this.elBagMoneyBadge) this.elBagMoneyBadge.textContent = moneyText;
@@ -931,7 +945,10 @@ export class SecondScreenUI {
       this.elHomeBagSub.textContent = `${totalItems} objetos en bolsa`;
     }
     if (this.elHomeDexSub) {
-      this.elHomeDexSub.textContent = `${dex.caught} atrapados · ${dex.seen} vistos`;
+      this.elHomeDexSub.textContent = st.flags.hasPokedex ? `${dex.caught} atrapados · ${dex.seen} vistos` : 'Pendiente de recibir';
+    }
+    if (this.elHomeMapSub) {
+      this.elHomeMapSub.textContent = st.flags.hasTownMap ? 'Teselia' : 'Pendiente de recibir';
     }
     if (this.elObjectiveText) {
       this.elObjectiveText.textContent = this.story.getObjective();
@@ -1111,8 +1128,9 @@ export class SecondScreenUI {
       { key: 'potion', name: 'Poción', desc: 'Restaura 20 PS a un Pokémon herido.', qty: bag.potion || 0, usable: true },
       { key: 'superPotion', name: 'Superpoción', desc: 'Restaura 50 PS a un Pokémon herido.', qty: bag.superPotion || 0, usable: true },
       { key: 'pokedex', name: 'Pokédex', desc: 'Enciclopedia electrónica de Teselia.', qty: bag.pokedex ? 1 : 0, keyItem: true },
-      { key: 'runningShoes', name: 'Deportivas', desc: 'Mantén Shift para correr más rápido.', qty: 1, keyItem: true },
-      { key: 'townMap', name: 'Mapa de Teselia', desc: 'Muestra tu ubicación y las rutas de Teselia.', qty: 1, keyItem: true },
+      { key: 'videomisor', name: 'Videomisor', desc: 'Permite hacer videollamadas.', qty: bag.videomisor, keyItem: true },
+      { key: 'runningShoes', name: 'Deportivas', desc: 'Mantén Shift para correr más rápido.', qty: bag.runningShoes, keyItem: true },
+      { key: 'townMap', name: 'Mapa de Teselia', desc: 'Muestra tu ubicación y las rutas de Teselia.', qty: bag.townMap, keyItem: true },
     ];
 
     const frag = document.createDocumentFragment();
@@ -1150,14 +1168,7 @@ export class SecondScreenUI {
     const st = this.story.getState();
     const dex = this.story.getPokedexCounts();
 
-    const chapters = [
-      { label: 'Abrir la caja de regalo y elegir tu inicial (2F)', done: Boolean(st.flags.receivedStarter) },
-      { label: 'Bajar a 1F y hablar con Mamá', done: Boolean(st.flags.talkedMom) },
-      { label: 'Visitar el Laboratorio de la Prof.ª Encina', done: Boolean(st.flags.visitedLab) },
-      { label: 'Explorar la Ruta 1 y atrapar un Pokémon salvaje', done: dex.caught >= 2 },
-      { label: 'Enfrentar a N en Pueblo Terracota', done: Boolean(st.flags.beatN) },
-      { label: 'Curar a tu equipo en el Centro Pokémon', done: Boolean(st.flags.healedAtCenter) },
-    ];
+    const chapters = this.story.getProgress();
 
     this.elTrainerWrap.innerHTML = `
       <div class="trainer-profile-card">
@@ -1174,9 +1185,9 @@ export class SecondScreenUI {
           </div>
         </div>
         <div class="trainer-stats-list">
-          <div class="trainer-stat-row"><span>Dinero</span><span class="mono">$${st.money ?? 3000}</span></div>
+          <div class="trainer-stat-row"><span>Dinero</span><span class="mono">$${st.money ?? 0}</span></div>
           <div class="trainer-stat-row"><span>Medallas</span><span class="mono">${st.badges ?? 0} / 8</span></div>
-          <div class="trainer-stat-row"><span>Pokédex</span><span class="mono">${dex.caught} atrapados</span></div>
+          <div class="trainer-stat-row"><span>Pokédex</span><span class="mono">${st.flags.hasPokedex ? `${dex.caught} atrapados` : 'Pendiente de recibir'}</span></div>
           <div class="trainer-stat-row"><span>Tiempo de juego</span><span class="mono">${this.story.formatPlayTime()}</span></div>
           <div class="trainer-stat-row"><span>Capítulo</span><span class="mono">${Math.min(5, (st.chapter || 0) + 1)} / 5</span></div>
         </div>

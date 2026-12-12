@@ -131,6 +131,8 @@ export class OverworldPhysics {
     this.onWarp = callbacks.onWarp || null;
     this.onZoneChange = callbacks.onZoneChange || null;
     this.onStep = callbacks.onStep || null;
+    this.canRun = callbacks.canRun;
+    this.canEnterTile = callbacks.canEnterTile;
     this.onGrassRustle = callbacks.onGrassRustle || null;
 
     // Fixed timestep parameters
@@ -307,7 +309,7 @@ export class OverworldPhysics {
   }
 
   _isRunHeld() {
-    return this._keys.has('ShiftLeft') || this._keys.has('ShiftRight');
+    return (this._keys.has('ShiftLeft') || this._keys.has('ShiftRight')) && this.canRun?.() === true;
   }
 
   _getDesiredInputVector() {
@@ -650,6 +652,11 @@ export class OverworldPhysics {
     const delta = DIR_DELTAS[dir];
     const next = this._offsetTile(this.mx, this.my, this.tileX, this.tileY, delta.dx, delta.dy, this._offsetScratch);
 
+    if (this.canEnterTile && !this.canEnterTile(next)) {
+      this.isMoving = false;
+      return;
+    }
+
     // Check door/location warps BEFORE blocking on !tile.walkable
     // (Gen 5 building doors frequently have collision=129 / walkable=false on the warp tile)
     const nextWarp = this._findWarpAt(next.mx, next.my, next.tileX, next.tileY);
@@ -680,6 +687,10 @@ export class OverworldPhysics {
         this._ledgeLandingScratch
       );
       finalDest = landing;
+      if (this.canEnterTile && !this.canEnterTile(landing)) {
+        this.isMoving = false;
+        return;
+      }
       isLedgeJump = true;
     }
 

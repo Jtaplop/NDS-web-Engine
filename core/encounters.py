@@ -18,6 +18,7 @@ SEASON_BLOCK_SIZE = 232
 
 _GRASS_WEIGHTS: tuple[int, ...] = (20, 20, 10, 10, 10, 10, 5, 5, 4, 4, 1, 1)
 _WATER_WEIGHTS: tuple[int, ...] = (60, 30, 5, 4, 1)
+_BATTLE_STATS = {1: "atk", 2: "def_", 3: "spa", 4: "spd", 5: "spe"}
 
 _TERRAIN_TABLES: tuple[tuple[str, int, int, tuple[int, ...]], ...] = (
     ("grass", 8, 12, _GRASS_WEIGHTS),
@@ -116,6 +117,13 @@ class EncountersStore:
                 "max_pp": int(m["pp"]),
                 "priority": int(m.get("priority", 0)),
             }
+            if m["category"] == 0 and m["quality"] == 2:  # Pure stat-stage move
+                cached["target"] = m["target"]
+                cached["stat_changes"] = [
+                    {"stat": _BATTLE_STATS[m[f"stat{i}"]], "stages": m[f"stat{i}_delta"]}
+                    for i in (1, 2, 3)
+                    if m[f"stat{i}"] in _BATTLE_STATS and m[f"stat{i}_delta"]
+                ]
             self._move_cache[move_id] = cached
         return dict(cached)
 

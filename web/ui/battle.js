@@ -83,6 +83,18 @@ const GENDER_SVG = {
   female: '<svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="5"></circle><path d="M12 14v7"></path><path d="M9 18h6"></path></svg>',
 };
 
+const STAT_LABELS = {
+  atk: 'el Ataque', def_: 'la Defensa', spa: 'el Ataque Especial', spd: 'la Defensa Especial', spe: 'la Velocidad',
+};
+
+// Starter templates and older saves can contain just the move name.
+const OPENING_STAT_MOVES = [
+  { id: 39, names: ['látigo', 'tail whip'], stat: 'def_', stages: -1 },
+  { id: 43, names: ['malicioso', 'leer'], stat: 'def_', stages: -1 },
+  { id: 45, names: ['gruñido', 'growl'], stat: 'atk', stages: -1 },
+  { id: 111, names: ['rizo defensa', 'defense curl'], stat: 'def_', stages: 1 },
+];
+
 function normType(t) {
   const s = String(t ?? '')
     .toLowerCase()
@@ -132,11 +144,13 @@ export class BattleUI {
     this.party = [];
     this.activePartyIndex = 0;
     this.enemy = null;
+    this.enemyParty = [];
+    this.statStages = new WeakMap();
     this.isTrainerBattle = false;
     this.trainerName = '';
-    this.potions = 5;
-    this.superPotions = 2;
-    this.pokeballs = 10;
+    this.potions = 0;
+    this.superPotions = 0;
+    this.pokeballs = 0;
 
     this._cacheElements();
     this._bindEvents();
@@ -253,7 +267,7 @@ export class BattleUI {
   }
 
   start(wildData) {
-    if (!wildData) return;
+    if (!wildData || this.isActive) return;
     this._syncFromStory();
     if (!this.party.length) return;
 
@@ -267,13 +281,20 @@ export class BattleUI {
     this.isTrainerBattle = Boolean(wildData.is_trainer);
     this.trainerName = wildData.trainer_name || '';
 
-    this.enemy = {
-      ...wildData,
-      hp: wildData.hp ?? wildData.max_hp ?? 20,
-      max_hp: wildData.max_hp ?? 20,
-      gender: wildData.gender || ((wildData.species_id ?? 1) % 2 === 0 ? 'female' : 'male'),
-      moves: (wildData.moves || []).map((mv) => ({ ...mv })),
-    };
+    this.battleId = wildData.battle_id;
+    this.prizeMoney = wildData.prize_money || 0;
+    this.leveledUp = false;
+    this.statStages = new WeakMap();
+    const roster = this.isTrainerBattle && Array.isArray(wildData.party) ? wildData.party : [wildData];
+    this.enemyParty = roster.slice(0, 6).map((mon) => ({
+      ...mon,
+      hp: mon.hp ?? mon.max_hp ?? mon.stats?.hp ?? 20,
+      max_hp: mon.max_hp ?? mon.stats?.hp ?? mon.hp ?? 20,
+      gender: mon.gender || ((mon.species_id ?? 1) % 2 === 0 ? 'female' : 'male'),
+      moves: (mon.moves || []).map((mv) => ({ ...mv })),
+    }));
+    this.enemy = this.enemyParty.find((mon) => mon.hp > 0);
+    if (!this.enemy) return;
 
     this.story?.registerPokedex(this.enemy, false);
 
@@ -312,11 +333,12 @@ export class BattleUI {
   }
 
   close(result = { outcome: 'ended' }) {
+    if (!this.isActive) return;
     this.isActive = false;
     this.busy = false;
     this._syncBagToStory();
     this.elOverlay?.classList.add('hidden');
-    this.callbacks.onBattleEnd?.(result);
+    this.callbacks.onBattleEnd?.({ ...result, isTrainer: this.isTrainerBattle, trainerName: this.trainerName, battleId: this.battleId });
   }
 
   _setSubmenu(mode) {
@@ -364,7 +386,7 @@ export class BattleUI {
     if (this.elEnemyHpText) {
       this.elEnemyHpText.textContent = `${e.hp} / ${e.max_hp}`;
     }
-    this._renderDots(this.elEnemyDots, 1, [e.hp > 0]);
+    this._renderDots(this.elEnemyDots, this.enemyParty.length, this.enemyParty.map((mon) => mon.hp > 0));
 
     if (this.elEnemySprite) {
       const url = e.sprite_front_url || `/api/sprites/${e.species_id}/image.png?view=front&scale=3`;
@@ -478,23 +500,68 @@ export class BattleUI {
     });
   }
 
-  _calcDamage(attacker, defender, move) {
-    const power = move.power || 0;
-    if (power <= 0) {
-      return { damage: 0, effectiveness: 1, crit: false, missed: false };
+  _effectiveStat(mon, stat, minStage = -6, maxStage = 6) {
+    const base = mon.stats?.[stat] ?? (stat === 'def_' ? mon.stats?.def : undefined) ?? 15;
+    const stage = Math.max(minStage, Math.min(maxStage, this.statStages.get(mon)?.[stat] ?? 0));
+    const multiplier = stage >= 0 ? (2 + stage) / 2 : 2 / (2 - stage);
+    return Math.max(1, Math.floor(base * multiplier));
+  }
+
+  _playerMovesFirst(playerMove, enemyMove) {
+    const priority = (playerMove.priority ?? 0) - (enemyMove.priority ?? 0);
+    if (priority !== 0) return priority > 0;
+    const speed = this._effectiveStat(this.activePlayer, 'spe') - this._effectiveStat(this.enemy, 'spe');
+    return speed === 0 ? Math.random() < 0.5 : speed > 0;
+  }
+
+  _applyStatMove(attacker, defender, move) {
+    let changes = move.stat_changes;
+    let targetsSelf = [6, 7, 12].includes(move.target);
+    if (!changes) {
+      const name = (move.name || '').toLowerCase();
+      const legacy = OPENING_STAT_MOVES.find((m) => m.id === move.id || m.names.includes(name));
+      if (!legacy) return '¡Pero falló!';
+      changes = [legacy];
+      targetsSelf = legacy.id === 111;
     }
+    const target = targetsSelf ? attacker : defender;
+    const stages = this.statStages.get(target) || {};
+    const messages = [];
+    for (const change of changes) {
+      const label = STAT_LABELS[change.stat];
+      if (!label || !change.stages) continue;
+      const before = stages[change.stat] ?? 0;
+      const after = Math.max(-6, Math.min(6, before + change.stages));
+      stages[change.stat] = after;
+      if (after === before) {
+        const subject = label[0].toUpperCase() + label.slice(1);
+        messages.push(`¡${subject} de ${target.name} no puede ${change.stages > 0 ? 'subir' : 'bajar'} más!`);
+      } else {
+        const verb = after > before ? 'Subió' : 'Bajó';
+        const degree = Math.abs(after - before) > 1 ? ' mucho' : '';
+        messages.push(`¡${verb}${degree} ${label} de ${target.name}!`);
+      }
+    }
+    this.statStages.set(target, stages);
+    return messages.join(' ') || '¡Pero falló!';
+  }
+
+  _calcDamage(attacker, defender, move) {
     const acc = move.accuracy || 100;
-    if (acc < 100 && Math.random() * 100 > acc) {
+    if (acc < 100 && Math.random() * 100 >= acc) {
       return { damage: 0, effectiveness: 1, crit: false, missed: true };
     }
+    const power = move.power || 0;
+    if (power <= 0) return { damage: 0, effectiveness: 1, crit: false, missed: false };
 
     const cat = String(move.category_name || move.category || '').toLowerCase();
-    const isSpecial = cat.includes('esp') || cat === 'special';
-    const atk = isSpecial ? (attacker.stats?.spa ?? 15) : (attacker.stats?.atk ?? 15);
-    const def = isSpecial ? (defender.stats?.spd ?? 15) : (defender.stats?.def_ ?? defender.stats?.def ?? 15);
+    const isSpecial = cat.includes('esp') || cat === 'special' || move.category === 2;
+    const crit = Math.random() < 0.0625;
+    const atk = this._effectiveStat(attacker, isSpecial ? 'spa' : 'atk', crit ? 0 : -6);
+    const def = this._effectiveStat(defender, isSpecial ? 'spd' : 'def_', -6, crit ? 0 : 6);
 
-    const level = attacker.level ?? 5;
-    let dmg = Math.floor(((2 * level / 5 + 2) * power * (atk / Math.max(1, def))) / 50) + 2;
+    const levelFactor = Math.floor(2 * (attacker.level ?? 5) / 5) + 2;
+    let dmg = Math.floor(levelFactor * power * atk / def / 50) + 2;
 
     const moveType = normType(move.type_name);
     const atkTypes = (attacker.types || []).map(normType);
@@ -510,7 +577,6 @@ export class BattleUI {
     }
     dmg *= effectiveness;
 
-    const crit = Math.random() < 0.0625;
     if (crit) dmg *= 2;
 
     dmg *= 0.85 + Math.random() * 0.15;
@@ -552,121 +618,118 @@ export class BattleUI {
     if (fxEl) fxEl.classList.add('hidden');
   }
 
-  async _enemyTurn() {
-    if (!this.isActive || !this.enemy || this.enemy.hp <= 0) return;
-    const p = this.activePlayer;
-    if (!p || p.hp <= 0) return;
+  _chooseEnemyMove() {
+    const usable = this.enemy.moves.filter((move) => (move.pp ?? 1) > 0);
+    return usable[Math.floor(Math.random() * usable.length)] ||
+      { name: 'Placaje', type_name: 'Normal', category_name: 'Físico', power: 50, accuracy: 100 };
+  }
 
-    const moves = this.enemy.moves?.length
-      ? this.enemy.moves
-      : [{ name: 'Placaje', type_name: 'Normal', category_name: 'Físico', power: 40, accuracy: 100 }];
-    const mv = moves[Math.floor(Math.random() * moves.length)];
-    const res = this._calcDamage(this.enemy, p, mv);
-    const enemyPrefix = this.isTrainerBattle ? `${this.enemy.name} rival` : `${this.enemy.name} salvaje`;
-
-    if (res.missed) {
-      this._setLog(`¡${enemyPrefix} usó ${mv.name}, pero falló!`);
+  async _executeMove(side, move) {
+    const playerAttacks = side === 'player';
+    const attacker = playerAttacks ? this.activePlayer : this.enemy;
+    const defender = playerAttacks ? this.enemy : this.activePlayer;
+    if (typeof move.pp === 'number') move.pp--;
+    if (playerAttacks) this._renderMoves();
+    const result = this._calcDamage(attacker, defender, move);
+    const name = playerAttacks ? attacker.name : `${attacker.name} ${this.isTrainerBattle ? 'rival' : 'salvaje'}`;
+    let msg = `¡${name} usó ${move.name}!`;
+    if (result.missed) msg += ' ¡Pero falló!';
+    else if (!move.power) msg += ' ' + this._applyStatMove(attacker, defender, move);
+    else if (result.effectiveness === 0) msg += ` No afecta a ${defender.name}...`;
+    else if (result.effectiveness > 1) msg += ' ¡Es muy eficaz!';
+    else if (result.effectiveness < 1) msg += ' No es muy eficaz...';
+    if (result.crit && result.damage) msg += ' ¡Golpe crítico!';
+    this._setLog(msg);
+    if (!result.damage) {
       await sleep(750);
-      return;
+      return false;
     }
 
-    if (res.damage > 0) {
-      let msg = `¡${enemyPrefix} usó ${mv.name}!`;
-      if (res.effectiveness > 1) msg += ' ¡Es muy eficaz!';
-      else if (res.effectiveness > 0 && res.effectiveness < 1) msg += ' No es muy eficaz...';
-      if (res.crit) msg += ' ¡Golpe crítico!';
-      this._setLog(msg);
-      await this._playAttackChoreography('enemy');
-      p.hp = Math.max(0, p.hp - res.damage);
+    await this._playAttackChoreography(side);
+    defender.hp = Math.max(0, defender.hp - result.damage);
+    if (playerAttacks) this._renderEnemy();
+    else {
       this._renderPlayer();
       this._renderParty();
-      await sleep(260);
-    } else {
-      this._setLog(`¡${enemyPrefix} usó ${mv.name}!`);
-      await sleep(600);
     }
+    await sleep(260);
+    if (defender.hp > 0) return false;
+    if (playerAttacks) await this._enemyFainted();
+    else await this._playerFainted();
+    return true;
+  }
 
-    if (p.hp <= 0) {
-      this._setLog(`¡${p.name} se debilitó!`);
-      await sleep(800);
-      const nextIdx = this.party.findIndex((m) => m.hp > 0);
-      if (nextIdx >= 0) {
-        this.activePartyIndex = nextIdx;
-        this._renderPlayer();
-        this._renderMoves();
-        this._renderParty();
-        this._setLog(`¡Adelante, ${this.activePlayer.name}!`);
-        await sleep(650);
-      } else {
-        this._setLog('¡No te quedan Pokémon! Volviendo para curar a tu equipo...');
-        await sleep(1000);
-        this.story?.healParty();
-        this.close({ outcome: 'blackout', isTrainer: this.isTrainerBattle, trainerName: this.trainerName });
+  async _enemyFainted() {
+    const p = this.activePlayer;
+    const exp = Math.round(((this.enemy.base_exp ?? 55) * (this.enemy.level ?? 5)) / 5);
+    const gain = this.story?.awardExp(this.activePartyIndex, exp) || { gainedExp: exp };
+    this.leveledUp ||= Boolean(gain.leveledUp);
+    this._renderPlayer();
+    this._renderParty();
+    this._renderMoves();
+    let msg = `¡${this.enemy.name} se debilitó! ${p.name} ganó ${gain.gainedExp} Exp.`;
+    if (gain.leveledUp) msg += ` ¡Subió al Nv. ${gain.newLevel}!`;
+    const next = this.enemyParty.find((mon) => mon.hp > 0);
+    if (next) {
+      this._setLog(msg);
+      await sleep(850);
+      this.enemy = next;
+      this.story?.registerPokedex(next, false);
+      this._renderEnemy();
+      this._setLog(`¡${this.trainerName} saca a ${next.name}!`);
+      await sleep(650);
+      return;
+    }
+    if (this.isTrainerBattle) {
+      msg += ` ¡Venciste a ${this.trainerName}!`;
+      if (this.prizeMoney && this.story) {
+        this.story.getState().money += this.prizeMoney;
+        msg += ` (+$${this.prizeMoney})`;
       }
+    }
+    this._setLog(msg);
+    await sleep(1150);
+    this.close({ outcome: 'win', enemy: this.enemy, leveledUp: this.leveledUp });
+  }
+
+  async _playerFainted() {
+    const p = this.activePlayer;
+    this.statStages.delete(p);
+    this._setLog(`¡${p.name} se debilitó!`);
+    await sleep(800);
+    const next = this.party.findIndex((mon) => mon.hp > 0);
+    if (next >= 0) {
+      this.activePartyIndex = next;
+      this._renderPlayer();
+      this._renderMoves();
+      this._renderParty();
+      this._setLog(`¡Adelante, ${this.activePlayer.name}!`);
+      await sleep(650);
+    } else {
+      this._setLog('¡No te quedan Pokémon! Tu equipo va a descansar...');
+      await sleep(1000);
+      this.story?.healParty();
+      this.close({ outcome: 'blackout' });
     }
   }
 
-  async useMove(moveIndex) {
-    if (!this.isActive || this.busy || !this.enemy) return;
-    const p = this.activePlayer;
-    const move = p?.moves?.[moveIndex];
-    if (!move || (move.pp ?? 1) <= 0) return;
+  async _enemyTurn() {
+    await this._executeMove('enemy', this._chooseEnemyMove());
+  }
 
+  async useMove(moveIndex) {
+    if (!this.isActive || this.busy) return;
+    const move = this.activePlayer?.moves?.[moveIndex];
+    if (!move || (move.pp ?? 1) <= 0) return;
     this.busy = true;
     this._setSubmenu('root');
-    if (typeof move.pp === 'number' && move.pp > 0) move.pp--;
-    this._renderMoves();
-
-    const res = this._calcDamage(p, this.enemy, move);
-    if (res.missed) {
-      this._setLog(`¡${p.name} usó ${move.name}, pero falló!`);
-      await sleep(750);
-    } else if (res.damage > 0) {
-      let msg = `¡${p.name} usó ${move.name}!`;
-      if (res.effectiveness === 0) msg += ` No afecta a ${this.enemy.name}...`;
-      else if (res.effectiveness > 1) msg += ' ¡Es muy eficaz!';
-      else if (res.effectiveness < 1) msg += ' No es muy eficaz...';
-      if (res.crit) msg += ' ¡Golpe crítico!';
-      this._setLog(msg);
-      await this._playAttackChoreography('player');
-      this.enemy.hp = Math.max(0, this.enemy.hp - res.damage);
-      this._renderEnemy();
-      await sleep(260);
-    } else {
-      this._setLog(`¡${p.name} usó ${move.name}!`);
-      await sleep(600);
+    const enemyMove = this._chooseEnemyMove();
+    const actions = [['player', move], ['enemy', enemyMove]];
+    if (!this._playerMovesFirst(move, enemyMove)) actions.reverse();
+    for (const [side, selected] of actions) {
+      // A replacement has no queued action, even if the original actor selected a move.
+      if (await this._executeMove(side, selected)) break;
     }
-
-    if (this.enemy.hp <= 0) {
-      const expGain = Math.round(((this.enemy.base_exp ?? 55) * (this.enemy.level ?? 5)) / 5);
-      const expRes = this.story
-        ? this.story.awardExp(this.activePartyIndex, expGain)
-        : { gainedExp: expGain, leveledUp: false, newLevel: p.level };
-      this._renderPlayer();
-
-      let winMsg = this.isTrainerBattle
-        ? `¡Venciste a ${this.trainerName}! ${p.name} ganó ${expRes.gainedExp} Exp.`
-        : `¡${this.enemy.name} salvaje se debilitó! ${p.name} ganó ${expRes.gainedExp} Exp.`;
-      if (expRes.leveledUp) {
-        winMsg += ` ¡Subió al Nv. ${expRes.newLevel}!`;
-      }
-      if (this.isTrainerBattle && this.enemy.prize_money && this.story) {
-        this.story.getState().money += this.enemy.prize_money;
-        winMsg += ` (+$${this.enemy.prize_money})`;
-      }
-      this._setLog(winMsg);
-      await sleep(1150);
-      this.close({
-        outcome: 'win',
-        enemy: this.enemy,
-        isTrainer: this.isTrainerBattle,
-        trainerName: this.trainerName,
-        leveledUp: expRes.leveledUp,
-      });
-      return;
-    }
-
-    await this._enemyTurn();
     if (this.isActive) {
       this.turn++;
       this.busy = false;
@@ -793,6 +856,7 @@ export class BattleUI {
 
     this.busy = true;
     this._setSubmenu('root');
+    this.statStages.delete(this.activePlayer);
     this.activePartyIndex = idx;
     this._renderPlayer();
     this._renderMoves();

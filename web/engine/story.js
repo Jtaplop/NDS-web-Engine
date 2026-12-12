@@ -7,6 +7,56 @@
 
 export const SAVE_STORAGE_KEY = 'pokeforge_bw_save_v1';
 
+// The first unfinished scene owns the objective and is the only one allowed to advance.
+const OPENING = [
+  { flag: 'receivedStarter', objective: 'Abre la caja de regalo en tu habitación y elige tu Pokémon inicial.' },
+  { flag: 'beatBel2F', objective: 'Combate con Bel en tu habitación.' },
+  { flag: 'beatCheren2F', objective: 'Combate con Cheren antes de bajar las escaleras.', chapter: 1 },
+  { flag: 'talkedMom1F', objective: 'Baja a la planta baja y habla con Mamá.' },
+  { flag: 'gotPokedex', objective: 'Visita el laboratorio de Pueblo Arcilla y habla con la Prof.ª Encina.', chapter: 2 },
+  { flag: 'hasTownMap', objective: 'Sal del laboratorio y reúnete con Mamá antes de ir a la Ruta 1.' },
+  { flag: 'didCatchLesson', objective: 'Aprende a capturar Pokémon con la Prof.ª Encina en la Ruta 1.' },
+  { flag: 'visitedTerracota', objective: 'Sigue la Ruta 1 hasta Pueblo Terracota.', chapter: 3 },
+  { flag: 'healedTerracota', objective: 'Visita el Centro Pokémon de Pueblo Terracota y pide a la enfermera que cure a tu equipo.' },
+  { flag: 'beatNTerracota', objective: 'Acércate al Equipo Plasma en la plaza de Pueblo Terracota y combate con N.', chapter: 4 },
+  { flag: 'gotRunningShoes', objective: 'Ve a la Ruta 2 para reunirte con Mamá.' },
+  { flag: 'beatBelRuta2', objective: 'Sigue la Ruta 2 y combate con Bel antes de entrar en Ciudad Gres.' },
+  { flag: 'reachedGres', objective: 'Entra en Ciudad Gres.' },
+];
+
+const TRAINER_SCENES = {
+  beatBel2F: {
+    trainer: 'Bel', zone: 'Pueblo Arcilla', biome: 'indoor', prize: 500,
+    pages: [{ speaker: 'Bel', text: '¡Yo también tengo un Pokémon! ¡Vamos a estrenarnos en un combate!' }],
+  },
+  beatCheren2F: {
+    trainer: 'Cheren', zone: 'Pueblo Arcilla', biome: 'indoor', prize: 500,
+    pages: [{ speaker: 'Cheren', text: 'Ya he curado a los Pokémon. Ahora me toca a mí. ¿Preparado?' }],
+  },
+  beatNTerracota: {
+    trainer: 'N', zone: 'Pueblo Terracota', biome: 'grass', prize: 700,
+    pages: [
+      { speaker: 'Ghechis', text: 'Me llamo Ghechis. Ghechis, del Equipo Plasma. Hoy me gustaría hablarles a todos ustedes sobre la liberación de los Pokémon.' },
+      { speaker: 'N', text: 'Tu Pokémon... ¡acaba de hablar! Me llamo N. Quiero volver a oír la voz de tu Pokémon. ¡Combatamos!' },
+    ],
+  },
+  beatBelRuta2: {
+    trainer: 'Bel', zone: 'Ruta 2', biome: 'grass', prize: 700,
+    pages: [{ speaker: 'Bel', text: '¡Venga, vamos a echar un combate! ¡Verás como el nuevo Pokémon que he capturado se ha hecho más fuerte!' }],
+  },
+};
+
+function inZone(zone, headerId, ...chunks) {
+  return zone?.headerId != null ? zone.headerId === headerId : chunks.includes(zone?.chunkId);
+}
+
+function atTrigger(zone, scriptId) {
+  return zone.triggers?.some((t) => t.script_id === scriptId &&
+    (t.matrix_x == null || (t.matrix_x === zone.mx && t.matrix_y === zone.my)) &&
+    zone.tileX >= t.local_x && zone.tileX < t.local_x + t.width &&
+    zone.tileY >= t.local_y && zone.tileY < t.local_y + t.height);
+}
+
 const REAL_SPEAKERS = [
   'Bel',
   'Cheren',
@@ -49,13 +99,12 @@ const STARTER_TEMPLATES = {
     gender: 'male',
     catch_rate: 45,
     base_exp: 62,
-    stats: { hp: 20, atk: 10, def: 12, spa: 11, spd: 12, spe: 13 },
+    stats: { hp: 20, atk: 10, def: 11, spa: 10, spd: 11, spe: 12 },
     sprite_front_url: '/api/sprites/495/image.png?view=front&scale=3',
     sprite_back_url: '/api/sprites/495/image.png?view=back&scale=3',
     moves: [
-      { name: 'Placaje', type_name: 'Normal', category_name: 'Físico', power: 40, accuracy: 100, pp: 35, max_pp: 35 },
+      { name: 'Placaje', type_name: 'Normal', category_name: 'Físico', power: 50, accuracy: 100, pp: 35, max_pp: 35 },
       { name: 'Malicioso', type_name: 'Normal', category_name: 'Estado', power: 0, accuracy: 100, pp: 30, max_pp: 30 },
-      { name: 'Látigo Cepa', type_name: 'Planta', category_name: 'Físico', power: 45, accuracy: 100, pp: 25, max_pp: 25 },
     ],
   },
   tepig: {
@@ -72,13 +121,12 @@ const STARTER_TEMPLATES = {
     gender: 'male',
     catch_rate: 45,
     base_exp: 62,
-    stats: { hp: 22, atk: 13, def: 10, spa: 11, spd: 10, spe: 10 },
+    stats: { hp: 22, atk: 12, def: 10, spa: 10, spd: 10, spe: 10 },
     sprite_front_url: '/api/sprites/498/image.png?view=front&scale=3',
     sprite_back_url: '/api/sprites/498/image.png?view=back&scale=3',
     moves: [
-      { name: 'Placaje', type_name: 'Normal', category_name: 'Físico', power: 40, accuracy: 100, pp: 35, max_pp: 35 },
+      { name: 'Placaje', type_name: 'Normal', category_name: 'Físico', power: 50, accuracy: 100, pp: 35, max_pp: 35 },
       { name: 'Látigo', type_name: 'Normal', category_name: 'Estado', power: 0, accuracy: 100, pp: 30, max_pp: 30 },
-      { name: 'Ascuas', type_name: 'Fuego', category_name: 'Especial', power: 40, accuracy: 100, pp: 25, max_pp: 25 },
     ],
   },
   oshawott: {
@@ -95,18 +143,44 @@ const STARTER_TEMPLATES = {
     gender: 'male',
     catch_rate: 45,
     base_exp: 62,
-    stats: { hp: 21, atk: 11, def: 10, spa: 13, spd: 10, spe: 10 },
+    stats: { hp: 21, atk: 11, def: 10, spa: 12, spd: 10, spe: 10 },
     sprite_front_url: '/api/sprites/501/image.png?view=front&scale=3',
     sprite_back_url: '/api/sprites/501/image.png?view=back&scale=3',
     moves: [
-      { name: 'Placaje', type_name: 'Normal', category_name: 'Físico', power: 40, accuracy: 100, pp: 35, max_pp: 35 },
+      { name: 'Placaje', type_name: 'Normal', category_name: 'Físico', power: 50, accuracy: 100, pp: 35, max_pp: 35 },
       { name: 'Látigo', type_name: 'Normal', category_name: 'Estado', power: 0, accuracy: 100, pp: 30, max_pp: 30 },
-      { name: 'Pistola Agua', type_name: 'Agua', category_name: 'Especial', power: 40, accuracy: 100, pp: 25, max_pp: 25 },
     ],
   },
 };
 
 const NATURES = ['Audaz', 'Miedosa', 'Rara', 'Firme', 'Modesta', 'Alegre', 'Serena', 'Activa', 'Dócil', 'Cauta'];
+
+const LEVEL_SEVEN_MOVES = {
+  495: { name: 'Látigo Cepa', type_name: 'Planta', category_name: 'Físico', power: 35, pp: 15 },
+  498: { name: 'Ascuas', type_name: 'Fuego', category_name: 'Especial', power: 40, pp: 25 },
+  501: { name: 'Pistola Agua', type_name: 'Agua', category_name: 'Especial', power: 40, pp: 25 },
+};
+
+function growOneLevel(mon) {
+  mon.level++;
+  mon.next_exp = expForNextLevel(mon.level);
+  const hpGain = 2 + (mon.level % 2);
+  mon.max_hp += hpGain;
+  mon.hp = Math.min(mon.max_hp, mon.hp + hpGain);
+  if (mon.stats) {
+    mon.stats.hp = mon.max_hp;
+    mon.stats.atk += 2;
+    if (mon.stats.def_ != null) mon.stats.def_++;
+    else mon.stats.def++;
+    mon.stats.spa += 2;
+    mon.stats.spd++;
+    mon.stats.spe += 2;
+  }
+  const learned = LEVEL_SEVEN_MOVES[mon.species_id];
+  if (mon.level === 7 && learned && mon.moves.length < 4 && !mon.moves.some((m) => m.name === learned.name)) {
+    mon.moves.push({ ...learned, max_pp: learned.pp, accuracy: 100 });
+  }
+}
 
 function cloneMon(mon) {
   return {
@@ -152,6 +226,7 @@ export function normalizePokemon(raw, index = 0) {
     : [raw.type1, raw.type2].filter(Boolean);
   const moves = Array.isArray(raw.moves) && raw.moves.length
     ? raw.moves.map((mv) => ({
+        ...mv,
         name: mv.name || 'Placaje',
         type_name: mv.type_name || mv.type || 'Normal',
         category_name: mv.category_name || mv.category || 'Físico',
@@ -161,7 +236,7 @@ export function normalizePokemon(raw, index = 0) {
         max_pp: mv.max_pp ?? mv.pp ?? 30,
       }))
     : [
-        { name: 'Placaje', type_name: 'Normal', category_name: 'Físico', power: 40, accuracy: 100, pp: 35, max_pp: 35 },
+        { name: 'Placaje', type_name: 'Normal', category_name: 'Físico', power: 50, accuracy: 100, pp: 35, max_pp: 35 },
       ];
 
   return {
@@ -224,29 +299,26 @@ export class StoryManager {
 
   _createDefaultState() {
     return {
-      version: 1,
+      version: 2,
       playerName: 'Lucho',
-      money: 3000,
+      money: 0,
       badges: 0,
       playTimeSeconds: 0,
       chapter: 0,
       starterChosen: null,
       flags: {
-        receivedStarter: false,
-        beatBel: false,
-        talkedMom: false,
-        visitedLab: false,
-        metN: false,
-        beatN: false,
-        healedAtCenter: false,
+        ...Object.fromEntries(OPENING.map(({ flag }) => [flag, false])),
+        hasRunningShoes: false,
+        hasPokedex: false,
       },
       bag: {
-        pokeball: 5,
-        potion: 2,
+        pokeball: 0,
+        potion: 0,
         superPotion: 0,
         pokedex: false,
-        runningShoes: true,
-        townMap: true,
+        runningShoes: false,
+        townMap: false,
+        videomisor: false,
       },
       party: [],
       pokedex: {},
@@ -278,27 +350,36 @@ export class StoryManager {
     return this.state.party;
   }
 
+  get nextEvent() {
+    return OPENING.find(({ flag }) => !this.state.flags[flag])?.flag;
+  }
+
   getObjective() {
-    const f = this.state.flags || {};
-    if (!f.receivedStarter) {
-      return 'Abre la caja de regalo en tu habitación (2F) y elige tu Pokémon inicial.';
+    return OPENING.find(({ flag }) => !this.state.flags[flag])?.objective || 'Explora Ciudad Gres.';
+  }
+
+  getProgress() {
+    return OPENING.map(({ flag, objective }) => ({ label: objective, done: this.state.flags[flag] }));
+  }
+
+  _syncProgress() {
+    const { flags, bag } = this.state;
+    flags.hasPokedex = bag.pokedex = flags.gotPokedex;
+    flags.hasRunningShoes = bag.runningShoes = flags.gotRunningShoes;
+    bag.townMap = flags.hasTownMap;
+    bag.videomisor = flags.talkedMom1F;
+    this.state.chapter = 0;
+    for (const step of OPENING) {
+      if (!flags[step.flag]) break;
+      if (step.chapter) this.state.chapter = step.chapter;
     }
-    if (!f.talkedMom) {
-      return 'Baja las escaleras y habla con Mamá (1F).';
-    }
-    if (!f.visitedLab) {
-      return 'Sal a Pueblo Arcilla y visita el Laboratorio de la Prof.ª Encina.';
-    }
-    if (this.state.chapter < 3) {
-      return 'Sal hacia el norte a la Ruta 1 y atrapa tu primer Pokémon.';
-    }
-    if (!f.beatN) {
-      return 'Habla con N / Equipo Plasma en Pueblo Terracota y combate.';
-    }
-    if (!f.healedAtCenter) {
-      return 'Cura a tu equipo en el Centro Pokémon de Pueblo Terracota.';
-    }
-    return 'Continúa hacia Ruta 2 y Ciudad Gres.';
+  }
+
+  _complete(flag) {
+    this.state.flags[flag] = true;
+    this._syncProgress();
+    this.save();
+    this._emit();
   }
 
   getClockString(seasonLabel = 'Primavera') {
@@ -343,95 +424,77 @@ export class StoryManager {
 
   chooseStarter(starterKey) {
     const key = normStr(starterKey);
-    const tpl = STARTER_TEMPLATES[key];
-    if (!tpl) return null;
-
-    const chosen = cloneMon(tpl);
-    if (!this.state.starterChosen && this.state.party.length <= 1) {
-      this.state.party = [chosen];
-      this.state.pokedex = {};
-    } else if (this.state.party.length < 6) {
-      this.state.party.unshift(chosen);
-    } else {
-      this.state.party[0] = chosen;
-    }
-
+    if (this.nextEvent !== 'receivedStarter' || !Object.hasOwn(STARTER_TEMPLATES, key)) return null;
+    const chosen = cloneMon(STARTER_TEMPLATES[key]);
+    this.state.party = [chosen, ...this.state.party.slice(0, 5)];
     this.state.starterChosen = key;
-    this.state.flags.receivedStarter = true;
-    this.state.chapter = Math.max(this.state.chapter, 1);
     this.registerPokedex(chosen, true);
-    this.save();
-    this._emit();
+    this._complete('receivedStarter');
     return chosen;
   }
 
-  markTrainerDefeated(trainerName) {
-    if (trainerName === 'Bel') {
-      this.state.flags.beatBel = true;
-      this.state.chapter = Math.max(this.state.chapter, 1);
-    } else if (trainerName === 'N') {
-      this.state.flags.beatN = true;
-      this.state.chapter = Math.max(this.state.chapter, 4);
-    }
-    this.save();
-    this._emit();
+  trainerChallenge(battleId) {
+    const scene = TRAINER_SCENES[battleId];
+    if (!scene || this.nextEvent !== battleId) return null;
+    return { context: 'trainer_challenge', battleId, pages: scene.pages };
   }
 
-  markHealedAtCenter() {
+  getTrainerEncounter(battleId) {
+    const scene = TRAINER_SCENES[battleId];
+    if (!scene || this.nextEvent !== battleId) return null;
+    const party = [];
+    if (battleId === 'beatNTerracota') {
+      party.push(normalizePokemon({
+        species_id: 509, name: 'Purrloin', level: 7, types: ['Siniestro'], base_exp: 56,
+        stats: { hp: 23, atk: 13, def: 11, spa: 13, spd: 11, spe: 15 },
+        moves: [
+          { name: 'Arañazo', power: 40, pp: 35 },
+          { name: 'Gruñido', category_name: 'Estado', power: 0, pp: 40 },
+        ],
+      }));
+    } else {
+      const weak = { snivy: 'oshawott', tepig: 'snivy', oshawott: 'tepig' };
+      const strong = { snivy: 'tepig', tepig: 'oshawott', oshawott: 'snivy' };
+      const matchup = battleId === 'beatCheren2F' ? strong : weak;
+      const rival = cloneMon(STARTER_TEMPLATES[matchup[this.state.starterChosen]]);
+      if (battleId === 'beatBelRuta2') {
+        party.push(normalizePokemon({
+          species_id: 506, name: 'Lillipup', level: 6, types: ['Normal'], base_exp: 55,
+          stats: { hp: 22, atk: 13, def: 11, spa: 8, spd: 11, spe: 12 },
+          moves: [
+            { name: 'Placaje', power: 50, pp: 35 },
+            { name: 'Malicioso', category_name: 'Estado', power: 0, pp: 30 },
+          ],
+        }));
+        while (rival.level < 7) growOneLevel(rival);
+      }
+      party.push(rival);
+    }
+    return {
+      battle_id: battleId, is_trainer: true, trainer_name: scene.trainer,
+      zone_name: scene.zone, biome: scene.biome, prize_money: scene.prize, party,
+    };
+  }
+
+  markTrainerDefeated(battleId) {
+    if (!TRAINER_SCENES[battleId] || this.nextEvent !== battleId) return null;
+    const bedroom = battleId === 'beatBel2F' || battleId === 'beatCheren2F';
+    if (bedroom) this.healParty();
+    this._complete(battleId);
+    if (battleId === 'beatBel2F') return this.trainerChallenge('beatCheren2F');
+    if (battleId === 'beatCheren2F') return {
+      pages: [{ speaker: 'Cheren', text: '¡Qué combate! Ya he curado a tu equipo. Bajemos a pedirle perdón a tu madre por el ruido.' }],
+    };
+    return null;
+  }
+
+  markHealedAtCenter(zone) {
     this.healParty();
-    this.state.flags.healedAtCenter = true;
-    if (this.state.flags.beatN) {
-      this.state.chapter = Math.max(this.state.chapter, 4);
+    if (zone?.headerId === 398 && this.nextEvent === 'healedTerracota') {
+      this._complete('healedTerracota');
+    } else {
+      this.save();
     }
-    this.save();
-    this._emit();
-  }
-
-  getBelRivalEncounter() {
-    // Bel picks the starter weak to the player's choice
-    const weakMap = {
-      snivy: 'oshawott',
-      tepig: 'snivy',
-      oshawott: 'tepig',
-    };
-    const belKey = weakMap[this.state.starterChosen] || 'snivy';
-    const mon = cloneMon(STARTER_TEMPLATES[belKey]);
-    return {
-      ...mon,
-      is_trainer: true,
-      trainer_name: 'Bel',
-      zone_name: 'Pueblo Arcilla',
-      biome: 'indoor',
-      prize_money: 500,
-    };
-  }
-
-  getNTerracotaEncounter() {
-    return {
-      species_id: 509,
-      name: 'Purrloin',
-      level: 7,
-      hp: 24,
-      max_hp: 24,
-      types: ['Siniestro'],
-      nature: 'Activa',
-      gender: 'male',
-      catch_rate: 255,
-      base_exp: 68,
-      stats: { hp: 24, atk: 14, def: 11, spa: 13, spd: 11, spe: 16 },
-      sprite_front_url: '/api/sprites/509/image.png?view=front&scale=3',
-      sprite_back_url: '/api/sprites/509/image.png?view=back&scale=3',
-      moves: [
-        { name: 'Arañazo', type_name: 'Normal', category_name: 'Físico', power: 40, accuracy: 100, pp: 35, max_pp: 35 },
-        { name: 'Gruñido', type_name: 'Normal', category_name: 'Estado', power: 0, accuracy: 100, pp: 40, max_pp: 40 },
-        { name: 'Persecución', type_name: 'Siniestro', category_name: 'Físico', power: 40, accuracy: 100, pp: 20, max_pp: 20 },
-      ],
-      is_trainer: true,
-      trainer_name: 'N',
-      zone_name: 'Pueblo Terracota',
-      biome: 'grass',
-      prize_money: 700,
-    };
   }
 
   setParty(partyList) {
@@ -498,19 +561,7 @@ export class StoryManager {
     let leveledUp = false;
     while (mon.exp >= mon.next_exp && mon.level < 100) {
       mon.exp -= mon.next_exp;
-      mon.level += 1;
-      mon.next_exp = expForNextLevel(mon.level);
-      const hpGain = 2 + (mon.level % 2);
-      mon.max_hp += hpGain;
-      mon.hp = Math.min(mon.max_hp, mon.hp + hpGain);
-      if (mon.stats) {
-        mon.stats.hp = mon.max_hp;
-        mon.stats.atk += 2;
-        mon.stats.def += 1;
-        mon.stats.spa += 2;
-        mon.stats.spd += 1;
-        mon.stats.spe += 2;
-      }
+      growOneLevel(mon);
       leveledUp = true;
     }
 
@@ -518,95 +569,80 @@ export class StoryManager {
     return { gainedExp: gained, leveledUp, newLevel: mon.level };
   }
 
-  onEnterZone(zoneInfo) {
-    if (!zoneInfo) return;
-    const zName = normStr(zoneInfo.locationName || '');
-    const matId = zoneInfo.matrixId ?? 0;
-    let changed = false;
-
-    if (zName.includes('ruta 1') && matId === 0 && this.state.chapter < 2) {
-      this.state.chapter = 2;
-      changed = true;
-    } else if (zName.includes('terracota') && matId === 0 && this.state.chapter < 3) {
-      this.state.chapter = 3;
-      changed = true;
-    } else if ((zName.includes('ruta 2') || zName.includes('gres')) && matId === 0 && this.state.chapter < 4) {
-      this.state.chapter = 4;
-      changed = true;
+  getStepBlock(fromChunk, toChunk, tileX, tileY) {
+    const f = this.state.flags;
+    const bedroomExit = (toChunk === 505 && tileY === 2 && (tileX === 8 || tileX === 9)) ||
+      (fromChunk === 505 && toChunk === 504);
+    if (bedroomExit && !(f.receivedStarter && f.beatBel2F && f.beatCheren2F)) {
+      return this.trainerChallenge(this.nextEvent) || { pages: [{ speaker: 'Cheren', text: this.getObjective() }] };
     }
-
-    if (changed) {
-      this.save();
-      this._emit();
+    if (fromChunk === 0 && [1, 2, 3, 4].includes(toChunk) && !f.hasTownMap) {
+      return { pages: [{ speaker: 'Cheren', text: this.getObjective() }] };
     }
+    const leavingTown = fromChunk === 5 && (toChunk === 514 || [6, 7, 8].includes(toChunk));
+    const enteringRoute2 = fromChunk === 514 && toChunk === 6;
+    if ((leavingTown || enteringRoute2) && !f.beatNTerracota) {
+      return { pages: [{ text: this.getObjective() }] };
+    }
+    if ([6, 7, 8].includes(fromChunk) && [9, 10, 11].includes(toChunk) && !f.beatBelRuta2) {
+      return this.trainerChallenge('beatBelRuta2') || { pages: [{ text: this.getObjective() }] };
+    }
+    return null;
   }
 
-  /**
-   * Build a story-aware dialogue sequence for an NPC interaction.
-   * Priority:
-   *   1. Pokémon Center Nurse Joy (Chunk #489 / Matrix #13, spriteId 78 / scriptId 2100)
-   *   2. Chapter 0: house_2f (Chunk #505) Gift Box / Bel / Cheren starter selection & Bel rival battle
-   *   3. Chapter 1: house_1f (Chunk #504) Mom healing + $3000 + farewell
-   *   4. Chapter 2: lab_encina (Chunk #506) Prof.ª Encina Pokédex + 5 Poké Balls + 5 Potions
-   *   5. Chapter 3: Pueblo Terracota (Chunk #5) N & Equipo Plasma encounter + Purrloin Lv. 7 battle
-   *   6. Exact ROM lines from a/0/5/7 (npc.dialogues) for all other NPCs
-   */
-  resolveInteraction({ npc, text, zoneInfo }) {
-    const zName = normStr(zoneInfo?.locationName || npc?.zoneName || '');
-    const matId = zoneInfo?.matrixId ?? 0;
-    const chunkId = zoneInfo?.chunkId ?? null;
-    const headerId = zoneInfo?.headerId ?? null;
-    const spriteId = npc?.spriteId ?? null;
-    const scriptId = npc?.scriptId ?? null;
+  _giveTownMap() {
+    this._complete('hasTownMap');
+    return { pages: [{ speaker: 'Mamá', text: '¡Así que vais a completar la Pokédex! Quiero que llevéis estos Mapas. Toma, este es el tuyo. ¡Buen viaje!' }] };
+  }
 
-    // 1. Pokémon Center Nurse Joy healing (Chunk #489 / Matrix #13)
-    const isPokeCenter =
-      chunkId === 489 ||
-      matId === 13 ||
-      zName.includes('centro pokemon') ||
-      zName.includes('pokemon center');
-    if (isPokeCenter && (spriteId === 78 || scriptId === 2100)) {
-      return {
-        context: 'poke_center',
-        pages: [
-          {
-            speaker: 'Enfermera Joy',
-            text: '¡Bienvenido al Centro Pokémon! Podemos restaurar la salud de tu equipo en un instante. ¿Quieres que cure a tus Pokémon?',
-          },
-        ],
-        choices: [
-          { label: 'Sí, curar equipo', value: 'heal_yes' },
-          { label: 'No, gracias', value: 'heal_no' },
-        ],
-      };
+  onEnterZone(zone) {
+    if (!zone) return null;
+    const next = this.nextEvent;
+    if (inZone(zone, 391, 505) && (next === 'beatBel2F' || next === 'beatCheren2F')) {
+      return this.trainerChallenge(next);
     }
+    if (next === 'hasTownMap' && inZone(zone, 389, 0)) return this._giveTownMap();
+    if (next === 'didCatchLesson' && inZone(zone, 317, 3, 4)) {
+      this.state.bag.pokeball += 5;
+      this.state.bag.potion += 5;
+      this._complete(next);
+      return { pages: [
+        { speaker: 'Prof.ª Encina', text: '¡Lo primero de todo es hacer disminuir los PS del Pokémon! Un Pokémon lleno de energía es muy difícil de capturar. Después, lánzale una Poké Ball.' },
+        { speaker: 'Prof.ª Encina', text: '¡Aquí tenéis vuestras primeras Poké Balls! Toma 5 Poké Balls y 5 Pociones. Os estaré esperando en Pueblo Terracota, al final de este camino.' },
+      ] };
+    }
+    if (next === 'visitedTerracota' && inZone(zone, 397, 5)) {
+      this._complete(next);
+      return { pages: [{ speaker: 'Prof.ª Encina', text: '¡Ven conmigo al Centro Pokémon! La enfermera se encargará de que tus Pokémon se recuperen.' }] };
+    }
+    if (next === 'gotRunningShoes' && inZone(zone, 319, 6, 7, 8)) {
+      this._complete(next);
+      return { pages: [
+        { text: '¡El Videomisor está sonando!' },
+        { speaker: 'Mamá', text: '¡Por fin te pillo! Aquí tienes otro regalito de tu madre. ¡Son unas Deportivas! Mantén pulsado Shift para correr. ¡Disfruta del viaje!' },
+      ] };
+    }
+    if (next === 'reachedGres' && inZone(zone, 6, 9, 10, 11)) this._complete(next);
+    return null;
+  }
 
-    // 2. Capítulo 0: Pueblo Arcilla — Habitación 2F (Chunk #505 / Header #391 / Matrix #40)
-    const inHouse2F = chunkId === 505 || headerId === 391 || matId === 40;
-    if (inHouse2F) {
-      const isStarterTriggerNpc =
-        scriptId === 9 ||
-        spriteId === 208 ||
-        scriptId === 7 ||
-        spriteId === 7 ||
-        scriptId === 8 ||
-        spriteId === 134 ||
-        scriptId === 12 ||
-        scriptId === 14;
+  onStep(zone) {
+    const entry = this.onEnterZone(zone);
+    if (entry || !zone) return entry;
+    if (inZone(zone, 397, 5) && atTrigger(zone, 10)) return this.trainerChallenge('beatNTerracota');
+    if (inZone(zone, 319, 6, 7, 8) && atTrigger(zone, 2)) return this.trainerChallenge('beatBelRuta2');
+    return null;
+  }
 
-      if (!this.state.flags.receivedStarter && isStarterTriggerNpc) {
+  resolveInteraction({ npc, text, zoneInfo }) {
+    const sprite = npc?.spriteId;
+    const script = npc?.scriptId;
+    const next = this.nextEvent;
+    if (inZone(zoneInfo, 391, 505)) {
+      if (next === 'receivedStarter' && sprite === 208 && script === 9) {
         return {
           context: 'choose_starter',
-          pages: [
-            {
-              speaker: 'Cheren',
-              text: 'La Prof.ª Encina ha dejado una caja de regalo sobre la mesa con tres Pokémon para nosotros.',
-            },
-            {
-              speaker: 'Bel',
-              text: '¡Qué emoción! Abre la caja y elige primero tu compañero Pokémon de Teselia.',
-            },
-          ],
+          pages: [{ speaker: 'Bel', text: 'Los Pokémon han llegado a tu casa. ¡Tú debes elegir primero!' }],
           choices: [
             { label: 'Snivy (Planta)', value: 'starter_snivy' },
             { label: 'Tepig (Fuego)', value: 'starter_tepig' },
@@ -614,142 +650,47 @@ export class StoryManager {
           ],
         };
       }
-
-      if (this.state.flags.receivedStarter && !this.state.flags.beatBel && (spriteId === 134 || scriptId === 8)) {
-        return {
-          context: 'bel_challenge',
-          pages: [
-            {
-              speaker: 'Bel',
-              text: '¡Vamos a probar nuestros nuevos Pokémon en un combate amistoso antes de bajar las escaleras!',
-            },
-          ],
-          choices: [
-            { label: 'Sí, combatir con Bel', value: 'battle_bel' },
-            { label: 'Bajar primero', value: 'skip_bel' },
-          ],
-        };
-      }
+      if (sprite === 134 && script === 8 && next === 'beatBel2F') return this.trainerChallenge(next);
+      if (sprite === 7 && script === 7 && next === 'beatCheren2F') return this.trainerChallenge(next);
     }
-
-    // 3. Capítulo 1: Casa del Jugador 1F (Chunk #504 / Header #390 / Matrix #39)
-    const inHouse1F = chunkId === 504 || headerId === 390 || matId === 39;
-    if (inHouse1F && !this.state.flags.talkedMom && (spriteId === 147 || scriptId === 2)) {
-      this.state.flags.talkedMom = true;
-      this.state.money = Math.max(this.state.money, 3000);
+    if (inZone(zoneInfo, 390, 504) && sprite === 147 && script === 2 && this.state.flags.beatCheren2F) {
       this.healParty();
-      this.state.chapter = Math.max(this.state.chapter, 1);
+      if (next === 'hasTownMap') return this._giveTownMap();
+      if (next === 'talkedMom1F') {
+        this.state.money += 3000;
+        this._complete(next);
+        return { pages: [
+          { speaker: 'Mamá', text: '¡Tu Pokémon se ha recuperado! Si vas a salir, que no se te olvide el Videomisor. Toma también $3000 para el viaje.' },
+          { speaker: 'Mamá', text: 'Tú también vas a darle las gracias a la Prof.ª Encina, ¿verdad? Ve con cuidado.' },
+        ] };
+      }
       this.save();
-      this._emit();
+      return { pages: [{ speaker: 'Mamá', text: 'Descansad un poco. ¡Tu equipo ya está recuperado!' }] };
+    }
+    if (next === 'hasTownMap' && inZone(zoneInfo, 389, 0) && sprite === 147) return this._giveTownMap();
+    if (next === 'gotPokedex' && inZone(zoneInfo, 396, 506) && sprite === 105 && script === 2) {
+      this._complete(next);
+      return { pages: [
+        { speaker: 'Prof.ª Encina', text: '¡La Pokédex! Todos los Pokémon con los que os hayáis encontrado se quedarán registrados en la Pokédex automáticamente.' },
+        { speaker: 'Prof.ª Encina', text: 'Lleva esta Pokédex contigo. ¡Nos vemos en la Ruta 1!' },
+      ] };
+    }
+    if ((zoneInfo?.chunkId === 489 || zoneInfo?.matrixId === 13 || zoneInfo?.headerId === 398) && sprite === 78 && script === 2100) {
       return {
-        context: 'mom_heal',
-        pages: [
-          {
-            speaker: 'Mamá',
-            text: '¡Qué emoción verte empezar tu viaje por Teselia! He curado a tu equipo y guardado $3000 en tu mochila.',
-          },
-          {
-            speaker: 'Mamá',
-            text: 'Sal a Pueblo Arcilla y visita el Laboratorio de la Prof.ª Encina para recibir tu Pokédex.',
-          },
-        ],
+        context: 'poke_center', zoneInfo,
+        pages: [{ speaker: 'Enfermera Joy', text: '¡Bienvenido al Centro Pokémon! ¿Quieres que cure a tus Pokémon?' }],
+        choices: [{ label: 'Sí, curar equipo', value: 'heal_yes' }, { label: 'No, gracias', value: 'heal_no' }],
       };
     }
-
-    // 4. Capítulo 2: Laboratorio de la Prof.ª Encina (Chunk #506 / Header #396 / Matrix #42)
-    const inEncinaLab = chunkId === 506 || headerId === 396 || matId === 42;
-    if (inEncinaLab && !this.state.flags.visitedLab && (spriteId === 105 || scriptId === 2)) {
-      this.state.flags.visitedLab = true;
-      this.state.bag.pokedex = true;
-      this.state.bag.pokeball = (this.state.bag.pokeball || 0) + 5;
-      this.state.bag.potion = (this.state.bag.potion || 0) + 5;
-      this.state.chapter = Math.max(this.state.chapter, 2);
-      this.save();
-      this._emit();
-      return {
-        context: 'lab_gift',
-        pages: [
-          {
-            speaker: 'Prof.ª Encina',
-            text: '¡Qué gran vínculo tienes ya con tu Pokémon! Te entrego la Pokédex de Teselia, 5 Poké Balls y 5 Pociones.',
-          },
-          {
-            speaker: 'Prof.ª Encina',
-            text: 'Sal hacia el norte a la Ruta 1, atrapa tu primer Pokémon salvaje y continúa hacia Pueblo Terracota.',
-          },
-        ],
-      };
-    }
-
-    // 5. Capítulo 3: Pueblo Terracota (Chunk #5 / Header #397) — N & Equipo Plasma
-    const inTerracota = chunkId === 5 || headerId === 397 || (zName.includes('terracota') && matId === 0);
-    if (inTerracota && (spriteId === 103 || spriteId === 100 || spriteId === 98 || spriteId === 99)) {
-      if (!this.state.flags.beatN) {
-        this.state.flags.metN = true;
-        this.state.chapter = Math.max(this.state.chapter, 3);
-        this.save();
-        this._emit();
-        return {
-          context: 'terracota_n',
-          pages: [
-            {
-              speaker: 'Ghechis',
-              text: 'Habitantes de Teselia, es hora de escuchar el mensaje del Equipo Plasma sobre la liberación de los Pokémon.',
-            },
-            {
-              speaker: 'N',
-              text: 'Tu Pokémon... acaba de decirme algo. Me llamo N. Quiero escuchar su voz en combate contra mi Purrloin.',
-            },
-          ],
-          choices: [
-            { label: 'Sí, combatir con N', value: 'battle_n' },
-            { label: 'Ahora no', value: 'skip_n' },
-          ],
-        };
-      }
-      if (spriteId === 103) {
-        return {
-          context: 'npc',
-          pages: [
-            {
-              speaker: 'N',
-              text: 'Pude escuchar lo que siente tu Pokémon... Seguiré recorriendo Teselia buscando mi propia verdad.',
-            },
-          ],
-        };
+    if (inZone(zoneInfo, 397, 5) && [98, 99, 100, 103].includes(sprite) && script === 2000) {
+      if (next === 'beatNTerracota') return this.trainerChallenge(next);
+      if (sprite === 103 && this.state.flags.beatNTerracota) {
+        return { pages: [{ speaker: 'N', text: 'Pude escuchar lo que siente tu Pokémon... Seguiré buscando mi propia verdad.' }] };
       }
     }
-
-    // 6. Real ROM NPC dialogues parsed from a/0/5/7 by ScriptsStore
-    const rawDialogues = Array.isArray(npc?.dialogues) ? npc.dialogues : [];
-    const romPages = [];
-    for (const line of rawDialogues) {
-      const parsed = parseRealSpeaker(line);
-      if (parsed.text) {
-        romPages.push({
-          speaker: parsed.speaker,
-          text: parsed.text,
-        });
-      }
-    }
-    if (romPages.length > 0) {
-      return {
-        context: 'npc',
-        pages: romPages,
-      };
-    }
-
-    // 7. Fallback clean dialogue
-    const parsed = parseRealSpeaker(text);
-    return {
-      context: 'npc',
-      pages: [
-        {
-          speaker: parsed.speaker,
-          text: parsed.text || '¡Buena suerte en tu viaje por Teselia!',
-        },
-      ],
-    };
+    const pages = (npc?.dialogues || []).map(parseRealSpeaker).filter((page) => page.text);
+    if (!pages.length) pages.push(parseRealSpeaker(text || '¡Buena suerte en tu viaje por Teselia!'));
+    return { context: 'npc', pages };
   }
 
   save(position = null) {
@@ -783,6 +724,33 @@ export class StoryManager {
           : def.party,
         pokedex: parsed.pokedex && typeof parsed.pokedex === 'object' ? parsed.pokedex : def.pokedex,
       };
+      if ((parsed.version ?? 1) < 2) {
+        // V1 awarded the lesson supplies in the lab and could advance chapter just by walking.
+        const old = parsed.flags || {};
+        const starter = Object.hasOwn(STARTER_TEMPLATES, parsed.starterChosen) && this.state.party.length > 0;
+        const leftBedroom = starter && Boolean(old.talkedMom || old.visitedLab);
+        const lab = leftBedroom && Boolean(old.visitedLab);
+        this.state.flags = {
+          ...def.flags,
+          receivedStarter: starter,
+          beatBel2F: starter && (Boolean(old.beatBel) || leftBedroom),
+          beatCheren2F: leftBedroom,
+          talkedMom1F: leftBedroom,
+          gotPokedex: lab,
+          hasTownMap: lab,
+          didCatchLesson: lab,
+          visitedTerracota: lab && Boolean(old.healedAtCenter || old.beatN),
+          healedTerracota: lab && Boolean(old.healedAtCenter),
+          beatNTerracota: lab && Boolean(old.beatN),
+        };
+        if (!starter && !this.state.party.length) {
+          this.state.money = 0;
+          this.state.bag = { ...def.bag };
+        }
+      }
+      this.state.version = def.version;
+      this._syncProgress();
+      if (parsed.version !== def.version) this.save();
       this.loadedFromSave = true;
       this._emit();
       return true;
