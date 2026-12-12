@@ -4,15 +4,15 @@
  * Responsibilities:
  * - Reference-counted texture cache shared across chunks & buildings
  * - Loads ORIGINAL ROM pixel-art textures (tex.url) with THREE.NearestFilter & generateMipmaps = false
- * - Clean MeshLambertMaterial (vertexColors: true, DoubleSide, alphaTest: 0.1, zero plastic specular)
+ * - ROM polygon culling and opacity, with depth-writing cutouts for masked textures
  * - Subtle animated UV scroll ONLY for water textures (pure pixel-art water movement)
  * - Gentle night/cave window emissive glow & authentic Gen 5 season tinting
  */
 
 import * as THREE from '../../vendor/three-diorama.js';
+import { loadTextureImage } from './loadTextureImage.js';
 
 const WATER_REGEX = /(water|mizu|umi|river|sea|lake|pond|nami|kawa|ike|suimen|pool|wave|wtr)/i;
-const KAGE_REGEX = /(kage|shadow)/i;
 
 export const SEASON_TINTS = {
   spring: [1.00, 1.01, 1.00],
@@ -29,6 +29,14 @@ export const NATIVE_TOD_TINTS = {
 };
 
 const AUTO_TOD_STAGES = ['night', 'morning', 'day', 'sunset', 'night'];
+
+function batchSide(batch) {
+  // cull_mode names the discarded face. Older meshes can carry just POLY_ATTR bits 6–7.
+  const mode = batch.cull_mode ?? batch.cull_bits;
+  if (mode === 'back' || mode === 2) return THREE.FrontSide;
+  if (mode === 'front' || mode === 1) return THREE.BackSide;
+  return THREE.DoubleSide;
+}
 
 function createNeutralPlaceholderCanvas() {
   const canvas = document.createElement('canvas');
@@ -150,7 +158,7 @@ export class MaterialFactory {
   _classifyImageAlpha(img) {
     const w = img.naturalWidth || img.width || 0;
     const h = img.naturalHeight || img.height || 0;
-    if (!w || !h || w > 512 || h > 512) return 'cutout';
+    if (!w || !h) return 'cutout';
 
     if (!this._alphaProbeCanvas) {
       this._alphaProbeCanvas = document.createElement('canvas');
@@ -164,19 +172,13 @@ export class MaterialFactory {
     ctx.drawImage(img, 0, 0, w, h);
     const data = ctx.getImageData(0, 0, w, h).data;
 
-    let maxAlpha = 0;
-    let partialCount = 0;
-    const total = w * h;
+    let mode = 'opaque';
     for (let i = 3; i < data.length; i += 4) {
       const a = data[i];
-      if (a > maxAlpha) maxAlpha = a;
-      if (a >= 8 && a <= 220) partialCount++;
+      if (a > 0 && a < 255) return 'translucent';
+      if (a === 0) mode = 'cutout';
     }
-
-    if (maxAlpha > 0 && (maxAlpha <= 185 || partialCount / total >= 0.08)) {
-      return 'translucent';
-    }
-    return 'cutout';
+    return mode;
   }
 
   // -------------------------------------------------------------------------
@@ -200,7 +202,6 @@ export class MaterialFactory {
         entry.material.transparent = true;
         entry.material.depthWrite = false;
         entry.material.alphaTest = 0.01;
-        entry.material.opacity = entry.isKage ? entry.baseOpacity * 0.48 : entry.baseOpacity;
         for (const mesh of entry.meshes) {
           mesh.castShadow = false;
           mesh.renderOrder = 2;
@@ -237,7 +238,7 @@ export class MaterialFactory {
           this._applyTextureToEntry(entry, record);
         } else {
           if (role === 'diffuse') entry.material.map = this._placeholderTex;
-          record.waitingEntries.add(entry);
+          if (!record.failed) record.waitingEntries.add(entry);
         }
       }
       return key;
@@ -260,12 +261,11 @@ export class MaterialFactory {
     }
     this._textureCache.set(key, record);
 
-    const loadImg = (srcUrl, allowFallback) => {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
+    record.cancelLoad = loadTextureImage(url, {
+      fallbackUrl,
+      onLoad: (img) => {
         if (this._textureCache.get(key) !== record) return;
-        const alphaMode = role === 'diffuse' ? this._classifyImageAlpha(img) : 'cutout';
+        const alphaMode = role === 'diffuse' ? texMeta?.alpha_mode ?? this._classifyImageAlpha(img) : 'opaque';
         const texture = new THREE.Texture(img);
         texture.colorSpace = THREE.SRGBColorSpace;
         texture.flipY = false;
@@ -284,18 +284,12 @@ export class MaterialFactory {
           this._applyTextureToEntry(waiting, record);
         }
         record.waitingEntries.clear();
-      };
-      img.onerror = () => {
-        if (allowFallback && fallbackUrl && fallbackUrl !== srcUrl && this._textureCache.get(key) === record) {
-          loadImg(fallbackUrl, false);
-        } else {
-          record.waitingEntries.clear();
-        }
-      };
-      img.src = srcUrl;
-    };
-
-    loadImg(url, Boolean(fallbackUrl));
+      },
+      onError: () => {
+        record.failed = true;
+        record.waitingEntries.clear();
+      },
+    });
     return key;
   }
 
@@ -308,6 +302,7 @@ export class MaterialFactory {
     }
     rec.refCount--;
     if (rec.refCount <= 0) {
+      rec.cancelLoad();
       if (rec.texture) rec.texture.dispose();
       rec.waitingEntries.clear();
       this._textureCache.delete(key);
@@ -330,33 +325,23 @@ export class MaterialFactory {
     const matName = `${batch.material_name || ''} ${batch.tex_name || ''}`;
     const fullMatName = `${matName} ${texMeta?.name || ''}`;
     const isWater = WATER_REGEX.test(fullMatName);
-    const isKage = KAGE_REGEX.test(fullMatName);
-
-    const rawAlpha = batch.alpha !== undefined ? batch.alpha : 31;
+    const rawAlpha = batch.alpha ?? 1;
     const alphaNorm = rawAlpha > 1 ? Math.min(1.0, rawAlpha / 31.0) : rawAlpha;
-    const isTranslucent = alphaNorm > 0.02 && alphaNorm < 0.96;
-    const alpha = alphaNorm <= 0.02 ? 1.0 : alphaNorm;
+    // GX reserves polygon alpha zero for wireframe drawing.
+    const alpha = alphaNorm === 0 ? 1 : alphaNorm;
+    const isTranslucent = alpha < 1 || texMeta?.alpha_mode === 'translucent';
 
-    const material = isNative
-      ? new THREE.MeshBasicMaterial({
-          map: null,
-          vertexColors: true,
-          side: THREE.DoubleSide,
-          transparent: isTranslucent,
-          opacity: alpha,
-          alphaTest: isTranslucent ? 0.01 : 0.1,
-          depthWrite: !isTranslucent,
-          fog: false,
-        })
-      : new THREE.MeshLambertMaterial({
-          map: null,
-          vertexColors: true,
-          side: THREE.DoubleSide,
-          transparent: isTranslucent,
-          opacity: alpha,
-          alphaTest: isTranslucent ? 0.01 : 0.1,
-          depthWrite: !isTranslucent,
-        });
+    const Material = isNative ? THREE.MeshBasicMaterial : THREE.MeshLambertMaterial;
+    const material = new Material({
+      vertexColors: true,
+      side: batchSide(batch),
+      wireframe: alphaNorm === 0,
+      transparent: isTranslucent,
+      opacity: alpha,
+      alphaTest: isTranslucent ? 0.01 : 0.1,
+      depthWrite: !isTranslucent,
+      fog: !isNative,
+    });
 
     if (isNative) {
       if (isInterior) {
@@ -376,8 +361,6 @@ export class MaterialFactory {
       normalTexKey: null,
       emissiveTexKey: null,
       isWater,
-      isKage,
-      baseOpacity: alpha,
       isTranslucent,
       isInterior,
       meshes: new Set(),
@@ -551,6 +534,7 @@ export class MaterialFactory {
 
   dispose() {
     for (const rec of this._textureCache.values()) {
+      rec.cancelLoad();
       if (rec.texture) rec.texture.dispose();
       rec.waitingEntries.clear();
     }

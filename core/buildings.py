@@ -305,6 +305,7 @@ class BuildingStore:
                             "normal_url": f"{url}&map=normal",
                             "emissive_url": f"{url}&map=emissive" if has_emissive else None,
                             "has_emissive": has_emissive,
+                            "alpha_mode": sem["alpha_mode"],
                             "is_foliage_tex": bool(sem["is_foliage_color"] or is_fol),
                         }
                     )

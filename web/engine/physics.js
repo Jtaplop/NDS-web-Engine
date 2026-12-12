@@ -32,6 +32,17 @@ const DIR_DELTAS = {
 };
 
 const BUILDING_DOOR_TRANSITION = 3;
+const CONTACT_ARRIVAL = [null, 'north', 'south', 'west', 'east'];
+
+// The approach to a solid doorway is visual only. Collision and saved tiles stay discrete.
+export function doorwayStepPose(state, facing, progress) {
+  const delta = DIR_DELTAS[facing];
+  const t = Math.min(1, Math.max(0, progress));
+  return {
+    ...state, facing, isMoving: true, isRunning: false, stepProgress: t * 0.6,
+    x: state.x + delta.dx * 5 * t, z: state.z + delta.dy * 5 * t,
+  };
+}
 
 export function isTallGrassTile(tile) {
   if (!tile) return false;
@@ -207,6 +218,26 @@ export class OverworldPhysics {
 
   setNpcManager(npcManager) {
     this.npcManager = npcManager || null;
+  }
+
+  getWarpArrivalFacing(warp, fromInterior, incoming) {
+    if (Object.hasOwn(DIR_DELTAS, warp.dest_facing)) return warp.dest_facing;
+    const contact = CONTACT_ARRIVAL[warp.dest_contact_direction];
+    if (contact) return contact;
+
+    // Undirected / older warps: face into the destination's walkable space.
+    const exteriorExit = fromInterior && warp.dest_matrix_id === 0;
+    const preferred = exteriorExit || !Object.hasOwn(DIR_DELTAS, incoming) ? 'south' : incoming;
+    const { dest_matrix_x: mx, dest_matrix_y: my, dest_local_x: x, dest_local_y: y } = warp;
+    const arrival = this._findWarpAt(mx, my, x, y);
+    for (const dir of new Set([preferred, 'north', 'south', 'east', 'west'])) {
+      const { dx, dy } = DIR_DELTAS[dir];
+      const next = this._offsetTile(mx, my, x, y, dx, dy);
+      const tile = this.streamer.getTileAt(next.mx, next.my, next.tileX, next.tileY);
+      if (!tile?.walkable || (tile.collision & 1)) continue;
+      if (!arrival || this._findWarpAt(next.mx, next.my, next.tileX, next.tileY) !== arrival) return dir;
+    }
+    return preferred;
   }
 
   _syncStateSnapshot(target) {

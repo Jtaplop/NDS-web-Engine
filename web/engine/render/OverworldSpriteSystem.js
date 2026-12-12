@@ -17,6 +17,7 @@
 import * as THREE from '../../vendor/three-diorama.js';
 import { HALF_CHUNK, TILE_SIZE, GRID_SIZE } from '../streamer.js';
 import { elevationToWorldY } from '../physics.js';
+import { loadTextureImage } from './loadTextureImage.js';
 
 const SPRITE_WORLD_WIDTH = 20.0;
 const SPRITE_WORLD_HEIGHT = 20.0;
@@ -24,10 +25,8 @@ const SPRITE_TILT_X = -0.35; // Upright Gen 5 DS billboard tilt matching ~49 deg
 const UV_EPS = 0.0005;
 
 function resolveSpriteTiltX(cameraPitch) {
-  if (typeof cameraPitch === 'number' && Number.isFinite(cameraPitch) && cameraPitch > 1.15) {
-    return -0.52;
-  }
-  return SPRITE_TILT_X;
+  // Keep the feet anchored and the apparent height stable even on a steep staircase.
+  return Number.isFinite(cameraPitch) ? -Math.max(0, cameraPitch - 0.4) : SPRITE_TILT_X;
 }
 
 // Walk cycle column order: step1 -> idle -> step2 -> idle
@@ -142,27 +141,27 @@ function createFallbackSheetTexture(isPlayer = false) {
 }
 
 /**
- * Create a clean soft circular ground contact shadow texture.
+ * Native-pixel contact shadow with two bands of ink.
  */
 function createContactShadowTexture() {
-  const size = 32;
+  const size = 16;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
-  const cx = size * 0.5;
-  const cy = size * 0.5;
-  const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, size * 0.45);
-  grad.addColorStop(0.0, 'rgba(8, 12, 22, 0.50)');
-  grad.addColorStop(0.62, 'rgba(8, 12, 22, 0.30)');
-  grad.addColorStop(1.0, 'rgba(8, 12, 22, 0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const radius = ((x - 7.5) / 7.5) ** 2 + ((y - 7.5) / 5) ** 2;
+      if (radius > 1) continue;
+      ctx.fillStyle = radius > 0.65 ? '#20253846' : '#20253870';
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
   tex.needsUpdate = true;
   return tex;
@@ -292,7 +291,7 @@ export class OverworldSpriteSystem {
       fog: false,
     });
 
-    // Cached sprite sheets by key ("p:<id>" or "n:<id>")
+    // Shared NPC walk sheets, and independent player walk/run sheets.
     // value: { spriteId, texture, material, ready, failed }
     this._sheetCache = new Map();
 
@@ -332,9 +331,9 @@ export class OverworldSpriteSystem {
     }
   }
 
-  _getOrLoadSheet(spriteId, isPlayer = false) {
+  _getOrLoadSheet(spriteId, isPlayer = false, running = false) {
     const id = Number.isFinite(Number(spriteId)) ? Math.max(0, Math.floor(Number(spriteId))) : 0;
-    const cacheKey = `${isPlayer ? 'p' : 'n'}:${id}`;
+    const cacheKey = `${isPlayer ? 'p' : 'n'}:${id}${running ? ':run' : ''}`;
     let rec = this._sheetCache.get(cacheKey);
     if (rec) return rec;
 
@@ -358,30 +357,22 @@ export class OverworldSpriteSystem {
     };
     this._sheetCache.set(cacheKey, rec);
 
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      if (this._sheetCache.get(cacheKey) !== rec) return;
-      const tex = new THREE.Texture(img);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.magFilter = THREE.NearestFilter;
-      tex.minFilter = THREE.NearestFilter;
-      tex.generateMipmaps = false;
-      tex.flipY = true;
-      tex.wrapS = THREE.ClampToEdgeWrapping;
-      tex.wrapT = THREE.ClampToEdgeWrapping;
-      tex.needsUpdate = true;
-
-      rec.texture = tex;
-      rec.ready = true;
-      rec.material.map = tex;
-      rec.material.needsUpdate = true;
-    };
-    img.onerror = () => {
-      if (this._sheetCache.get(cacheKey) !== rec) return;
-      rec.failed = true;
-    };
-    img.src = `/api/overworld-sprites/${id}/sheet.png`;
+    const url = `/api/overworld-sprites/${id}/sheet.png${running ? '?running=1' : ''}`;
+    rec.cancelLoad = loadTextureImage(url, {
+      onLoad: (img) => {
+        const tex = new THREE.Texture(img);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.magFilter = THREE.NearestFilter;
+        tex.minFilter = THREE.NearestFilter;
+        tex.generateMipmaps = false;
+        tex.needsUpdate = true;
+        rec.texture = tex;
+        rec.ready = true;
+        rec.material.map = tex;
+        rec.material.needsUpdate = true;
+      },
+      onError: () => { rec.failed = true; },
+    });
 
     return rec;
   }
@@ -526,6 +517,9 @@ export class OverworldSpriteSystem {
       if (!this._playerEntity) {
         this._playerEntity = this._createEntity(this.playerSpriteId, true);
       }
+      const running = playerState.isMoving && playerState.isRunning && !playerState.isSurfing && !playerState.isJumping;
+      const sheet = this._getOrLoadSheet(this.playerSpriteId, true, running);
+      this._playerEntity.mesh.material = sheet.ready ? sheet.material : this._getOrLoadSheet(this.playerSpriteId, true).material;
       this._playerEntity.root.visible = true;
       this._updateEntityVisual(
         this._playerEntity,
@@ -669,6 +663,7 @@ export class OverworldSpriteSystem {
     this._seenNpcKeys.clear();
 
     for (const rec of this._sheetCache.values()) {
+      rec.cancelLoad();
       rec.texture?.dispose();
       rec.material?.dispose();
     }

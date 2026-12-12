@@ -896,6 +896,7 @@ class BTX0File:
             lum = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf
 
             zero_frac = float(np.count_nonzero(alp == 0)) / max(1, total)
+            partial_alpha = bool(np.any((alp > 0) & (alp < 255)))
             has_cutout = zero_frac >= 0.08
             opq = alp >= 128
             n_opq = int(np.count_nonzero(opq))
@@ -975,6 +976,7 @@ class BTX0File:
             pixels = self.decode_texture_rgba(tex_index, pal_index=resolved_pal)
             total = len(pixels)
             zero_cnt = sum(1 for _r, _g, _b, a in pixels if a == 0)
+            partial_alpha = any(0 < a < 255 for _r, _g, _b, a in pixels)
             zero_frac = zero_cnt / max(1, total)
             has_cutout = zero_frac >= 0.08
             opq_pxs = [(r, g, b, a) for r, g, b, a in pixels if a >= 128]
@@ -1050,6 +1052,7 @@ class BTX0File:
             em_raw = bytes(em_buf) if has_emissive else None
 
         meta = {
+            "alpha_mode": "translucent" if partial_alpha else ("cutout" if zero_frac else "opaque"),
             "has_emissive": bool(has_emissive),
             "is_foliage_color": bool(is_foliage_color),
             "is_vegetation_hue": bool(is_vegetation_hue),

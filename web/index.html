@@ -426,12 +426,7 @@
 
   <!-- PokeMMO-Style Animated 2.5D Battle Arena -->
   <section id="battle-overlay" class="hidden" data-biome="grass" role="dialog" aria-modal="true" aria-label="Combate Pokémon">
-    <!-- Scenic Layered 2.5D Background -->
-    <div class="battle-scenery" aria-hidden="true">
-      <div class="battle-sky"></div>
-      <div class="battle-horizon"></div>
-      <div class="battle-ground"></div>
-    </div>
+    <canvas id="battle-scenery" width="320" height="180" aria-hidden="true"></canvas>
 
     <div class="battle-arena">
       <!-- Top-Left: Minimalist Enemy HUD Plate -->
@@ -458,36 +453,20 @@
         <span id="battle-zone-label">Ruta 1</span>
       </div>
 
-      <!-- Battle Stage: Two Circular 2.5D Platforms + Living Gen 5 Sprites -->
       <div class="battle-stage">
-        <!-- Enemy Platform (Upper-Right) -->
-        <div class="battle-actor battle-actor-enemy">
-          <div id="battle-platform-enemy" class="battle-platform battle-platform-enemy"></div>
-          <div class="battle-shadow battle-shadow-enemy"></div>
-          <img id="battle-enemy-sprite" class="battle-sprite sprite-idle-enemy" src="" alt="Pokémon rival">
-          <div id="battle-enemy-fx" class="battle-hit-fx hidden" aria-hidden="true"></div>
-          <div id="battle-pokeball-anim" class="battle-pokeball hidden" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none">
-              <circle cx="12" cy="12" r="10" fill="#ef4444" stroke="#111827" stroke-width="1.6"></circle>
-              <path d="M2 12h20a10 10 0 0 1-20 0Z" fill="#f8fafc"></path>
-              <line x1="2" y1="12" x2="22" y2="12" stroke="#111827" stroke-width="2.2"></line>
-              <circle cx="12" cy="12" r="3" fill="#ffffff" stroke="#111827" stroke-width="2"></circle>
-            </svg>
-          </div>
-          <div id="battle-capture-stars" class="battle-capture-stars hidden" aria-hidden="true">
-            <svg class="cap-star s1" viewBox="0 0 24 24" fill="#fde047"><polygon points="12 2 15 9 22 9.5 16.5 14 18.2 21 12 17.3 5.8 21 7.5 14 2 9.5 9 9"></polygon></svg>
-            <svg class="cap-star s2" viewBox="0 0 24 24" fill="#fde047"><polygon points="12 2 15 9 22 9.5 16.5 14 18.2 21 12 17.3 5.8 21 7.5 14 2 9.5 9 9"></polygon></svg>
-            <svg class="cap-star s3" viewBox="0 0 24 24" fill="#fde047"><polygon points="12 2 15 9 22 9.5 16.5 14 18.2 21 12 17.3 5.8 21 7.5 14 2 9.5 9 9"></polygon></svg>
-          </div>
+        <div id="battle-actor-enemy" class="battle-actor battle-actor-enemy" data-pose="waiting">
+          <canvas id="battle-platform-enemy" class="battle-platform" width="128" height="36" aria-hidden="true"></canvas>
+          <div class="battle-shadow" aria-hidden="true"></div>
+          <span class="battle-trainer" aria-hidden="true"><img id="battle-enemy-trainer" alt=""></span>
+          <img id="battle-enemy-sprite" class="battle-sprite" alt="Pokémon rival">
         </div>
-
-        <!-- Player Platform (Lower-Left) -->
-        <div class="battle-actor battle-actor-player">
-          <div id="battle-platform-player" class="battle-platform battle-platform-player"></div>
-          <div class="battle-shadow battle-shadow-player"></div>
-          <img id="battle-player-sprite" class="battle-sprite sprite-idle-player" src="" alt="Tu Pokémon">
-          <div id="battle-player-fx" class="battle-hit-fx hidden" aria-hidden="true"></div>
+        <div id="battle-actor-player" class="battle-actor battle-actor-player" data-pose="waiting">
+          <canvas id="battle-platform-player" class="battle-platform" width="128" height="36" aria-hidden="true"></canvas>
+          <div class="battle-shadow" aria-hidden="true"></div>
+          <span class="battle-trainer" aria-hidden="true"><img id="battle-player-trainer" alt=""></span>
+          <img id="battle-player-sprite" class="battle-sprite" alt="Tu Pokémon">
         </div>
+        <canvas id="battle-effects" aria-hidden="true"></canvas>
       </div>
 
       <!-- Bottom-Right: Minimalist Player HUD Plate (HP + EXP + 6-Dot Party) -->

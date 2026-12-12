@@ -5,7 +5,7 @@
  */
 
 import { WorldStreamer } from './engine/streamer.js';
-import { OverworldPhysics, FIXED_DT, MAX_SUB_STEPS } from './engine/physics.js';
+import { doorwayStepPose, OverworldPhysics, FIXED_DT, MAX_SUB_STEPS } from './engine/physics.js';
 import { NpcManager } from './engine/entities.js';
 import { HD3DRenderer } from './engine/renderer3d.js';
 import { RenderEngine } from './engine/render/RenderEngine.js';
@@ -259,11 +259,12 @@ export class RunnerApp {
           }
           this._onPlayerStep(st);
         },
-        onGrassRustle: () => {},
+        onGrassRustle: (_tile, state) => this.renderer.spawnGrassRustle?.(state),
       });
 
       this.battleUI = new BattleUI({
         story: this.story,
+        playerSpriteId: status?.player_sprite_id ?? 0,
         onBattleEnd: (result) => this._onBattleEnd(result),
       });
 
@@ -814,18 +815,22 @@ export class RunnerApp {
     this._setHudText(this.elMoney, 'money', `$${this.story.getState().money ?? 0}`);
   }
 
-  async _withWarpFade(fn) {
+  async _withWarpFade(fn, facing) {
     if (this.isTransitioning) return;
     this.isTransitioning = true;
     this.closeDialogue();
     this.physics?.clearInputs();
-    this.elWarpFade?.classList.add('active');
-    await sleep(190);
+    this._doorStep = { facing, start: performance.now() };
     try {
+      await sleep(90);
+      this.elWarpFade?.classList.add('active');
+      await sleep(200);
+      this._doorStep = null;
       await fn();
       this.npcManager?.syncChunks(this.streamer.getActiveChunks());
       this._accumulator = 0;
     } finally {
+      this._doorStep = null;
       await sleep(90);
       this.elWarpFade?.classList.remove('active');
       this.isTransitioning = false;
@@ -853,13 +858,15 @@ export class RunnerApp {
       dest_local_x: tileX,
       dest_local_y: tileY,
     } = warp;
-    const facing = warp.dest_facing ?? this.physics.getState().facing;
+    const incoming = this.physics.getState().facing;
+    const fromInterior = this.streamer.isInteriorMode();
 
     try {
       await this._withWarpFade(async () => {
         await this.streamer.loadMatrix(matrixId, mx, my, activeHeaderId);
+        const facing = this.physics.getWarpArrivalFacing(warp, fromInterior, incoming);
         this.physics.teleportTo(mx, my, tileX, tileY, facing);
-      });
+      }, incoming);
     } catch (err) {
       this.errors.push(err?.message || String(err));
       this.showToast('No se pudo cargar el destino.');
@@ -917,8 +924,11 @@ export class RunnerApp {
     const alpha = this._accumulator / FIXED_DT;
     const playerState = this.physics?.getInterpolatedState(alpha) || this.physics?.getState();
     const npcStates = this.npcManager?.getRenderStates(alpha) || [];
-    if (this.renderer && playerState) {
-      this.renderer.render(Math.max(0.001, clampedDt), playerState, npcStates);
+    if (this.renderer && playerState && !this.battleUI?.isActive) {
+      const pose = this._doorStep
+        ? doorwayStepPose(playerState, this._doorStep.facing, (now - this._doorStep.start) / 150)
+        : playerState;
+      this.renderer.render(Math.max(0.001, clampedDt), pose, npcStates);
     }
 
     this._fpsFrames++;
@@ -1008,7 +1018,7 @@ export class RunnerApp {
       this.elEncounterFlash?.classList.remove('active');
 
       this.stepsSinceBattle = 0;
-      this.battleUI?.start(wildData);
+      this.battleUI?.start({ ...wildData, terrain });
       return wildData;
     } catch (err) {
       this.elEncounterFlash?.classList.remove('active');

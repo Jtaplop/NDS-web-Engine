@@ -26,22 +26,22 @@ const OPENING = [
 
 const TRAINER_SCENES = {
   beatBel2F: {
-    trainer: 'Bel', zone: 'Pueblo Arcilla', biome: 'indoor', prize: 500,
+    trainer: 'Bel', spriteId: 134, zone: 'Pueblo Arcilla', biome: 'indoor', prize: 500,
     pages: [{ speaker: 'Bel', text: '¡Yo también tengo un Pokémon! ¡Vamos a estrenarnos en un combate!' }],
   },
   beatCheren2F: {
-    trainer: 'Cheren', zone: 'Pueblo Arcilla', biome: 'indoor', prize: 500,
+    trainer: 'Cheren', spriteId: 7, zone: 'Pueblo Arcilla', biome: 'indoor', prize: 500,
     pages: [{ speaker: 'Cheren', text: 'Ya he curado a los Pokémon. Ahora me toca a mí. ¿Preparado?' }],
   },
   beatNTerracota: {
-    trainer: 'N', zone: 'Pueblo Terracota', biome: 'grass', prize: 700,
+    trainer: 'N', spriteId: 103, zone: 'Pueblo Terracota', biome: 'town', prize: 700,
     pages: [
       { speaker: 'Ghechis', text: 'Me llamo Ghechis. Ghechis, del Equipo Plasma. Hoy me gustaría hablarles a todos ustedes sobre la liberación de los Pokémon.' },
       { speaker: 'N', text: 'Tu Pokémon... ¡acaba de hablar! Me llamo N. Quiero volver a oír la voz de tu Pokémon. ¡Combatamos!' },
     ],
   },
   beatBelRuta2: {
-    trainer: 'Bel', zone: 'Ruta 2', biome: 'grass', prize: 700,
+    trainer: 'Bel', spriteId: 134, zone: 'Ruta 2', biome: 'grass', prize: 700,
     pages: [{ speaker: 'Bel', text: '¡Venga, vamos a echar un combate! ¡Verás como el nuevo Pokémon que he capturado se ha hecho más fuerte!' }],
   },
 };
@@ -471,7 +471,7 @@ export class StoryManager {
       party.push(rival);
     }
     return {
-      battle_id: battleId, is_trainer: true, trainer_name: scene.trainer,
+      battle_id: battleId, is_trainer: true, trainer_name: scene.trainer, trainer_sprite_id: scene.spriteId,
       zone_name: scene.zone, biome: scene.biome, prize_money: scene.prize, party,
     };
   }

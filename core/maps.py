@@ -1268,6 +1268,7 @@ class MapsStore:
                             "normal_url": f"{url}&map=normal" if url else None,
                             "emissive_url": f"{url}&map=emissive" if (url and has_emissive) else None,
                             "has_emissive": has_emissive,
+                            "alpha_mode": sem["alpha_mode"],
                             "is_foliage_tex": bool(sem["is_foliage_color"]),
                         }
                     )

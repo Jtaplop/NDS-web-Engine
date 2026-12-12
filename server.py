@@ -341,6 +341,12 @@ def _pack_indices(values: list[int] | None, vert_count: int) -> tuple[bytes, str
     return arr.tobytes(), "u16"
 
 
+# Mesh v2 includes native per-texture alpha modes in both JSON and PFM1 metadata.
+_CHUNK_MESH_CACHE = "mesh_chunk_v2"
+_BUILDING_MESH_CACHE = "mesh_bld_v2"
+_BINARY_MESH_CACHE = "mesh3d_bin_v2"
+
+
 def serialize_mesh3d_pfm1(mesh_data: dict[str, Any]) -> bytes:
     """Serialize a mesh3d dict into a 4-byte-aligned PFM1 binary packet."""
     blob_parts: list[bytes] = []
@@ -573,35 +579,35 @@ class RunnerBackend:
 
     def get_chunk_mesh3d_bytes(self, chunk_id: int, texture_id: int | None = None) -> bytes:
         key = f"c_{chunk_id}_t{texture_id}"
-        cached = self.cache.get_bytes("mesh_chunk", key)
+        cached = self.cache.get_bytes(_CHUNK_MESH_CACHE, key)
         if cached is not None:
             return cached
         with self.lock:
-            cached = self.cache.get_bytes("mesh_chunk", key)
+            cached = self.cache.get_bytes(_CHUNK_MESH_CACHE, key)
             if cached is None:
                 data = self.maps.get_chunk_mesh3d(chunk_id, texture_id=texture_id)
                 cached = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                self.cache.put_bytes("mesh_chunk", key, cached)
+                self.cache.put_bytes(_CHUNK_MESH_CACHE, key, cached)
             return cached
 
     def get_chunk_mesh3d_etag(self, chunk_id: int, texture_id: int | None = None) -> str:
-        return self.cache.make_etag("mesh_chunk", f"c_{chunk_id}_t{texture_id}")
+        return self.cache.make_etag(_CHUNK_MESH_CACHE, f"c_{chunk_id}_t{texture_id}")
 
     def get_chunk_mesh3d_bin_bytes(self, chunk_id: int, texture_id: int | None = None) -> bytes:
         key = f"c_{chunk_id}_t{texture_id}"
-        cached = self.cache.get_bytes("mesh3d_bin", key)
+        cached = self.cache.get_bytes(_BINARY_MESH_CACHE, key)
         if cached is not None:
             return cached
         with self.lock:
-            cached = self.cache.get_bytes("mesh3d_bin", key)
+            cached = self.cache.get_bytes(_BINARY_MESH_CACHE, key)
             if cached is None:
                 data = self.maps.get_chunk_mesh3d(chunk_id, texture_id=texture_id)
                 cached = serialize_mesh3d_pfm1(data)
-                self.cache.put_bytes("mesh3d_bin", key, cached)
+                self.cache.put_bytes(_BINARY_MESH_CACHE, key, cached)
             return cached
 
     def get_chunk_mesh3d_bin_etag(self, chunk_id: int, texture_id: int | None = None) -> str:
-        return self.cache.make_etag("mesh3d_bin", f"c_{chunk_id}_t{texture_id}")
+        return self.cache.make_etag(_BINARY_MESH_CACHE, f"c_{chunk_id}_t{texture_id}")
 
     def get_building_mesh3d_bytes(
         self,
@@ -612,11 +618,11 @@ class RunnerBackend:
     ) -> bytes:
         eff_hint = bool(foliage_hint) if foliage_hint is not None else (model_id in self.maps._foliage_candidate_models)
         key = f"b_{model_id}_i{int(bool(is_interior))}_p{pack_id}_f{int(eff_hint)}"
-        cached = self.cache.get_bytes("mesh_bld", key)
+        cached = self.cache.get_bytes(_BUILDING_MESH_CACHE, key)
         if cached is not None:
             return cached
         with self.lock:
-            cached = self.cache.get_bytes("mesh_bld", key)
+            cached = self.cache.get_bytes(_BUILDING_MESH_CACHE, key)
             if cached is None:
                 data = self.buildings.get_building_mesh3d(
                     model_id,
@@ -625,7 +631,7 @@ class RunnerBackend:
                     foliage_hint=eff_hint,
                 )
                 cached = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                self.cache.put_bytes("mesh_bld", key, cached)
+                self.cache.put_bytes(_BUILDING_MESH_CACHE, key, cached)
             return cached
 
     def get_building_mesh3d_etag(
@@ -637,7 +643,7 @@ class RunnerBackend:
     ) -> str:
         eff_hint = bool(foliage_hint) if foliage_hint is not None else (model_id in self.maps._foliage_candidate_models)
         return self.cache.make_etag(
-            "mesh_bld", f"b_{model_id}_i{int(bool(is_interior))}_p{pack_id}_f{int(eff_hint)}"
+            _BUILDING_MESH_CACHE, f"b_{model_id}_i{int(bool(is_interior))}_p{pack_id}_f{int(eff_hint)}"
         )
 
     def get_building_mesh3d_bin_bytes(
@@ -649,11 +655,11 @@ class RunnerBackend:
     ) -> bytes:
         eff_hint = bool(foliage_hint) if foliage_hint is not None else (model_id in self.maps._foliage_candidate_models)
         key = f"b_{model_id}_i{int(bool(is_interior))}_p{pack_id}_f{int(eff_hint)}"
-        cached = self.cache.get_bytes("mesh3d_bin", key)
+        cached = self.cache.get_bytes(_BINARY_MESH_CACHE, key)
         if cached is not None:
             return cached
         with self.lock:
-            cached = self.cache.get_bytes("mesh3d_bin", key)
+            cached = self.cache.get_bytes(_BINARY_MESH_CACHE, key)
             if cached is None:
                 data = self.buildings.get_building_mesh3d(
                     model_id,
@@ -662,7 +668,7 @@ class RunnerBackend:
                     foliage_hint=eff_hint,
                 )
                 cached = serialize_mesh3d_pfm1(data)
-                self.cache.put_bytes("mesh3d_bin", key, cached)
+                self.cache.put_bytes(_BINARY_MESH_CACHE, key, cached)
             return cached
 
     def get_building_mesh3d_bin_etag(
@@ -674,7 +680,7 @@ class RunnerBackend:
     ) -> str:
         eff_hint = bool(foliage_hint) if foliage_hint is not None else (model_id in self.maps._foliage_candidate_models)
         return self.cache.make_etag(
-            "mesh3d_bin", f"b_{model_id}_i{int(bool(is_interior))}_p{pack_id}_f{int(eff_hint)}"
+            _BINARY_MESH_CACHE, f"b_{model_id}_i{int(bool(is_interior))}_p{pack_id}_f{int(eff_hint)}"
         )
 
     @staticmethod
@@ -862,15 +868,15 @@ class RunnerBackend:
                 self._png_cache[key] = cached
             return cached
 
-    def get_overworld_sprite_sheet_png(self, sprite_id: int) -> bytes:
-        cached = self.cache.get_bytes("ow_sheets", f"spr_{sprite_id}")
+    def get_overworld_sprite_sheet_png(self, sprite_id: int, running: bool = False) -> bytes:
+        cached = self.cache.get_bytes("ow_sheets", self.overworld_sprites.sheet_cache_key(sprite_id, running))
         if cached is not None:
             return cached
         with self.lock:
-            return self.overworld_sprites.render_sheet_png(sprite_id)
+            return self.overworld_sprites.render_sheet_png(sprite_id, running)
 
-    def get_overworld_sprite_sheet_etag(self, sprite_id: int) -> str:
-        return self.cache.make_etag("ow_sheets", f"spr_{sprite_id}")
+    def get_overworld_sprite_sheet_etag(self, sprite_id: int, running: bool = False) -> str:
+        return self.cache.make_etag("ow_sheets", self.overworld_sprites.sheet_cache_key(sprite_id, running))
 
 
 def _make_handler(backend: RunnerBackend):
@@ -1160,8 +1166,9 @@ def _make_handler(backend: RunnerBackend):
                 m = _RE_OW_SPRITE_SHEET.match(path)
                 if m:
                     sprite_id = int(m.group(1))
-                    png = backend.get_overworld_sprite_sheet_png(sprite_id)
-                    etag = backend.get_overworld_sprite_sheet_etag(sprite_id)
+                    running = _parse_bool_param(qs, "running")
+                    png = backend.get_overworld_sprite_sheet_png(sprite_id, running)
+                    etag = backend.get_overworld_sprite_sheet_etag(sprite_id, running)
                     self._send_bytes(
                         png,
                         "image/png",

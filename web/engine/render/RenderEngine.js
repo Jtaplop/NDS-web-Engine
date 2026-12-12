@@ -6,7 +6,7 @@
  * - Linear-sRGB color pipeline (ColorManagement + SRGBColorSpace + HalfFloat HDR)
  * - LightingRig with 2048x2048 PCFSoftShadowMap & light-space Texel Snapping
  * - PostFXPipeline with half-res N8AO, selective HDR Bloom (>1.15), Diorama Tilt-Shift, AgX & SMAA
- * - Matte PBR MeshStandardMaterial (roughness 0.86, metalness 0.0, double-sided, NDS vertex AO)
+ * - ROM polygon culling, cutout textures and vertex colors
  * - Reference-counted texture cache & deterministic chunk/building GPU resource disposal
  * - Modular CharacterSystem for expressive 3D chibi player, NPCs & running dust particles
  */
@@ -74,6 +74,7 @@ export class RenderEngine {
     this.overworldSprites = null;
     this.maxAniso = 1;
     this._playerSpriteId = 0;
+    this._rustles = [];
 
     // Scene Graph Groups
     this.worldGroup = new THREE.Group();
@@ -151,6 +152,26 @@ export class RenderEngine {
   }
 
   _initSharedAssets() {
+    const blade = document.createElement('canvas');
+    blade.width = 6;
+    blade.height = 5;
+    const ctx = blade.getContext('2d');
+    ctx.fillStyle = '#315839';
+    ctx.fillRect(0, 1, 1, 2);
+    ctx.fillRect(1, 2, 2, 2);
+    ctx.fillRect(2, 4, 2, 1);
+    ctx.fillRect(4, 1, 1, 3);
+    ctx.fillStyle = '#71ad4c';
+    ctx.fillRect(1, 1, 1, 2);
+    ctx.fillRect(3, 2, 1, 2);
+    ctx.fillStyle = '#bfda70';
+    ctx.fillRect(4, 0, 2, 1);
+    const map = new THREE.CanvasTexture(blade);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.minFilter = map.magFilter = THREE.NearestFilter;
+    map.generateMipmaps = false;
+    this._grassBlade = new THREE.SpriteMaterial({ map, transparent: true, alphaTest: 0.5, depthWrite: false });
+
     this._placeholderGeo = new THREE.BoxGeometry(28, 28, 28);
     this._placeholderGeo.translate(0, 14, 0);
     this._placeholderMat = new THREE.MeshBasicMaterial({
@@ -166,6 +187,39 @@ export class RenderEngine {
     const id = Number.isFinite(Number(spriteId)) ? Math.max(0, Math.floor(Number(spriteId))) : 0;
     this._playerSpriteId = id;
     this.overworldSprites?.setPlayerSpriteId(id);
+  }
+
+  spawnGrassRustle({ x, y, z }) {
+    const tuft = new THREE.Group();
+    tuft.position.set(x, y + 0.5, z);
+    for (let i = 0; i < 3; i++) {
+      const blade = new THREE.Sprite(this._grassBlade);
+      blade.center.set(0.5, 0);
+      blade.scale.set(5, 4, 1);
+      blade.position.set((i - 1) * 4, 0, 4 - i % 2);
+      blade.renderOrder = 4;
+      tuft.add(blade);
+    }
+    this.characterGroup.add(tuft);
+    this._rustles.push({ tuft, age: 0 });
+  }
+
+  _updateGrassRustles(dt) {
+    for (let i = this._rustles.length - 1; i >= 0; i--) {
+      const rustle = this._rustles[i];
+      rustle.age += dt;
+      if (rustle.age >= 0.25) {
+        this.characterGroup.remove(rustle.tuft);
+        this._rustles.splice(i, 1);
+        continue;
+      }
+      const frame = Math.floor(rustle.age * 24);
+      rustle.tuft.children.forEach((blade, j) => {
+        blade.position.x = (j - 1) * (4 + frame);
+        blade.position.y = Math.round(Math.sin(frame * Math.PI / 5) * (j === 1 ? 3 : 5));
+        blade.position.z = 4 + (j % 2) * frame;
+      });
+    }
   }
 
   resize() {
@@ -716,8 +770,10 @@ export class RenderEngine {
   // Main Render Loop
   // -------------------------------------------------------------------------
 
-  _isInteriorActive(activeChunks) {
+  _isInteriorActive(activeChunks, playerState) {
     if (this.streamer && this.streamer.isInteriorMode()) return true;
+    const focus = playerState && this.streamer?.getChunkAtMatrix(playerState.mx, playerState.my);
+    if (focus) return Boolean(focus.isInterior || focus.data?.area_info?.is_interior);
     for (const ch of activeChunks) {
       if (ch.isInterior || ch.data?.area_info?.is_interior) return true;
     }
@@ -762,7 +818,7 @@ export class RenderEngine {
 
     this.resize();
     const activeChunks = this.streamer ? this.streamer.getActiveChunks() : [];
-    const inInterior = this._isInteriorActive(activeChunks);
+    const inInterior = this._isInteriorActive(activeChunks, playerState);
     const isCave = this._isCaveActive(activeChunks);
 
     // 1. Reconcile streamed world chunks & buildings (time-sliced GPU uploads)
@@ -775,7 +831,6 @@ export class RenderEngine {
       cameraMode: this.settings.cameraMode,
       cameraZoom: this.settings.cameraZoom,
       inInterior,
-      activeChunks,
     });
 
     // 3. Update LightingRig (clean outdoor sky / interior #0A0D14 backdrop & time-of-day tint)
@@ -814,6 +869,7 @@ export class RenderEngine {
 
     // 5. Update authentic pixel-art overworld sprites (player + NPCs, camera-relative facing)
     const charsRendered = this._updateCharacters(clampedDt, playerState, activeChunks, npcStates);
+    this._updateGrassRustles(clampedDt);
 
     // 6. Direct Crisp Fullscreen Render (bypasses N8AO/Bloom/TiltShift in default 'native' mode)
     this.renderer.info.reset();
@@ -889,6 +945,10 @@ export class RenderEngine {
 
     this._placeholderGeo?.dispose();
     this._placeholderMat?.dispose();
+    for (const { tuft } of this._rustles) this.characterGroup.remove(tuft);
+    this._rustles.length = 0;
+    this._grassBlade?.map.dispose();
+    this._grassBlade?.dispose();
 
     this.renderer?.dispose();
     this.renderer = null;

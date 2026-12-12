@@ -5,6 +5,8 @@
  * Zero external dependencies, zero Unicode emojis.
  */
 
+import { BattlePresentation } from './battlePresentation.js';
+
 const TYPE_COLORS = {
   normal: '#9ca3af',
   planta: '#22c55e',
@@ -78,6 +80,9 @@ const TYPE_ALIAS = {
   steel: 'acero',
 };
 
+const ROM_TYPES = ['normal', 'lucha', 'volador', 'veneno', 'tierra', 'roca', 'bicho', 'fantasma',
+  'acero', 'fuego', 'agua', 'planta', 'electrico', 'psiquico', 'hielo', 'dragon', 'siniestro'];
+
 const GENDER_SVG = {
   male: '<svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="14" r="5"></circle><path d="M19 5l-5.4 5.4"></path><path d="M15 5h4v4"></path></svg>',
   female: '<svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="5"></circle><path d="M12 14v7"></path><path d="M9 18h6"></path></svg>',
@@ -101,7 +106,12 @@ function normType(t) {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim();
+  if (/^\d+$/.test(s)) return ROM_TYPES[Number(s)] || s;
   return TYPE_ALIAS[s] || s;
+}
+
+function moveColor(move) {
+  return TYPE_COLORS[normType(move.type)] || TYPE_COLORS[normType(move.type_name)] || TYPE_COLORS.normal;
 }
 
 function escapeHtml(str) {
@@ -122,13 +132,45 @@ function hpColorClass(pct) {
   return 'hp-high';
 }
 
-function resolveBiome(wildData) {
-  if (wildData?.biome) return wildData.biome;
-  const zn = String(wildData?.zone_name || '').toLowerCase();
-  if (zn.includes('cueva') || zn.includes('monte') || zn.includes('victoria')) return 'cave';
-  if (zn.includes('casa') || zn.includes('lab') || zn.includes('centro') || zn.includes('gimnasio')) return 'indoor';
-  if (zn.includes('mar') || zn.includes('bahia') || zn.includes('puente') || zn.includes('playa')) return 'water';
+export function resolveBiome({ biome, terrain, zone_name = '' }) {
+  if (['surf', 'rippling_surf', 'fishing', 'rippling_fishing', 'water'].includes(terrain)) return 'water';
+  if (['grass', 'town', 'indoor', 'cave', 'water'].includes(biome)) return biome;
+  if (biome === 'interior') return 'indoor';
+  if (biome === 'surf') return 'water';
+  if (/cueva|monte|victoria|t[uú]nel|gruta|cave|cavern/i.test(zone_name)) return 'cave';
+  if (/casa|laborator|centro|gimnasio|house|gym/i.test(zone_name)) return 'indoor';
+  if (/pueblo|ciudad|town|city/i.test(zone_name)) return 'town';
+  if (/\bmar\b|bah[ií]a|playa|sea\b|bay\b/i.test(zone_name)) return 'water';
   return 'grass';
+}
+
+function statMoveDetails(move) {
+  if (move.stat_changes) return { changes: move.stat_changes, self: [6, 7, 12].includes(move.target) };
+  const name = (move.name || '').toLowerCase();
+  const legacy = OPENING_STAT_MOVES.find((m) => m.id === move.id || m.names.includes(name));
+  return { changes: legacy ? [legacy] : [], self: legacy?.id === 111 };
+}
+
+function moveCategory(move) {
+  const category = String(move.category ?? move.category_name ?? '').toLowerCase();
+  if (['0', 'estado', 'status'].includes(category)) return 'status';
+  if (['2', 'especial', 'special'].includes(category)) return 'special';
+  if (['1', 'físico', 'fisico', 'physical'].includes(category) || move.power > 0) return 'physical';
+  return 'status';
+}
+
+export function describeMoveEffect(side, move, appliedChange) {
+  const opponent = side === 'player' ? 'enemy' : 'player';
+  const category = moveCategory(move);
+  if (appliedChange || category === 'status') {
+    const { changes, self } = statMoveDetails(move);
+    const buff = (appliedChange ?? changes[0])?.stages > 0;
+    return { kind: buff ? 'buff' : 'debuff', target: self ? side : opponent, color: buff ? '#fa9564' : '#82aaf0' };
+  }
+  return {
+    kind: category === 'special' ? 'beam' : 'slash', target: opponent,
+    color: moveColor(move),
+  };
 }
 
 export class BattleUI {
@@ -153,6 +195,7 @@ export class BattleUI {
     this.pokeballs = 0;
 
     this._cacheElements();
+    this.presentation = new BattlePresentation(document);
     this._bindEvents();
   }
 
@@ -168,9 +211,6 @@ export class BattleUI {
     this.elEnemyHpText = document.getElementById('battle-enemy-hp-text');
     this.elEnemyDots = document.getElementById('battle-enemy-dots');
     this.elEnemySprite = document.getElementById('battle-enemy-sprite');
-    this.elEnemyFx = document.getElementById('battle-enemy-fx');
-    this.elPokeballAnim = document.getElementById('battle-pokeball-anim');
-    this.elCaptureStars = document.getElementById('battle-capture-stars');
 
     // Player
     this.elPlayerName = document.getElementById('battle-player-name');
@@ -181,7 +221,6 @@ export class BattleUI {
     this.elPlayerExpFill = document.getElementById('battle-player-exp-fill');
     this.elPlayerDots = document.getElementById('battle-player-dots');
     this.elPlayerSprite = document.getElementById('battle-player-sprite');
-    this.elPlayerFx = document.getElementById('battle-player-fx');
 
     // Dialogue & Menus
     this.elLogText = document.getElementById('battle-log-text');
@@ -302,19 +341,13 @@ export class BattleUI {
     this.busy = false;
     this.turn = 1;
 
-    if (this.elOverlay) {
-      this.elOverlay.dataset.biome = resolveBiome(wildData);
-    }
+    const biome = resolveBiome(wildData);
+    if (this.elOverlay) this.elOverlay.dataset.biome = biome;
     if (this.elZoneLabel) {
       this.elZoneLabel.textContent = this.isTrainerBattle
         ? `Combate · ${this.trainerName}`
         : wildData.zone_name || 'Teselia';
     }
-
-    this.elPokeballAnim?.classList.add('hidden');
-    this.elPokeballAnim?.classList.remove('ball-throw', 'ball-wobble');
-    this.elCaptureStars?.classList.add('hidden');
-    this.elEnemySprite?.classList.remove('captured');
 
     this._renderEnemy();
     this._renderPlayer();
@@ -324,16 +357,27 @@ export class BattleUI {
     this._setSubmenu('root');
 
     if (this.isTrainerBattle) {
-      this._setLog(`¡${this.trainerName} te desafía y saca a ${this.enemy.name} (Nv. ${this.enemy.level})!`);
+      this._setLog(`¡${this.trainerName} te desafía!`);
     } else {
       this._setLog(`¡Un ${this.enemy.name} salvaje (Nv. ${this.enemy.level}) apareció!`);
     }
 
     this.elOverlay?.classList.remove('hidden');
+    if (this.presentation.effects) {
+      this.busy = true;
+      const introParty = this.enemyParty;
+      this.presentation.intro(biome, this.isTrainerBattle, wildData.trainer_sprite_id ?? 1,
+        this.callbacks.playerSpriteId ?? 0, (side) => {
+          this._setLog(side === 'player' ? `¡Adelante, ${this.activePlayer.name}!` : `¡${this.trainerName} saca a ${this.enemy.name}!`);
+        }).then((finished) => {
+          if (finished && this.isActive && this.enemyParty === introParty) this.busy = false;
+        });
+    }
   }
 
   close(result = { outcome: 'ended' }) {
     if (!this.isActive) return;
+    this.presentation.stop();
     this.isActive = false;
     this.busy = false;
     this._syncBagToStory();
@@ -352,6 +396,12 @@ export class BattleUI {
   _setLog(text) {
     this.lastLog = text;
     if (this.elLogText) this.elLogText.textContent = text;
+  }
+
+  async _pause(ms) {
+    const roster = this.enemyParty;
+    await sleep(ms);
+    return this.isActive && roster === this.enemyParty;
   }
 
   _renderDots(container, count, statuses) {
@@ -443,7 +493,7 @@ export class BattleUI {
     this.elMovesGrid.innerHTML = '';
 
     moves.slice(0, 4).forEach((mv, idx) => {
-      const tColor = TYPE_COLORS[normType(mv.type_name)] || '#475569';
+      const tColor = moveColor(mv);
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'battle-move-btn';
@@ -514,17 +564,9 @@ export class BattleUI {
     return speed === 0 ? Math.random() < 0.5 : speed > 0;
   }
 
-  _applyStatMove(attacker, defender, move) {
-    let changes = move.stat_changes;
-    let targetsSelf = [6, 7, 12].includes(move.target);
-    if (!changes) {
-      const name = (move.name || '').toLowerCase();
-      const legacy = OPENING_STAT_MOVES.find((m) => m.id === move.id || m.names.includes(name));
-      if (!legacy) return '¡Pero falló!';
-      changes = [legacy];
-      targetsSelf = legacy.id === 111;
-    }
-    const target = targetsSelf ? attacker : defender;
+  _applyStatMove(attacker, defender, move, onChange) {
+    const { changes, self } = statMoveDetails(move);
+    const target = self ? attacker : defender;
     const stages = this.statStages.get(target) || {};
     const messages = [];
     for (const change of changes) {
@@ -537,6 +579,7 @@ export class BattleUI {
         const subject = label[0].toUpperCase() + label.slice(1);
         messages.push(`¡${subject} de ${target.name} no puede ${change.stages > 0 ? 'subir' : 'bajar'} más!`);
       } else {
+        onChange?.(change);
         const verb = after > before ? 'Subió' : 'Bajó';
         const degree = Math.abs(after - before) > 1 ? ' mucho' : '';
         messages.push(`¡${verb}${degree} ${label} de ${target.name}!`);
@@ -552,10 +595,9 @@ export class BattleUI {
       return { damage: 0, effectiveness: 1, crit: false, missed: true };
     }
     const power = move.power || 0;
-    if (power <= 0) return { damage: 0, effectiveness: 1, crit: false, missed: false };
-
-    const cat = String(move.category_name || move.category || '').toLowerCase();
-    const isSpecial = cat.includes('esp') || cat === 'special' || move.category === 2;
+    const category = moveCategory(move);
+    if (power <= 0 || category === 'status') return { damage: 0, effectiveness: 1, crit: false, missed: false };
+    const isSpecial = category === 'special';
     const crit = Math.random() < 0.0625;
     const atk = this._effectiveStat(attacker, isSpecial ? 'spa' : 'atk', crit ? 0 : -6);
     const def = this._effectiveStat(defender, isSpecial ? 'spd' : 'def_', -6, crit ? 0 : 6);
@@ -563,7 +605,7 @@ export class BattleUI {
     const levelFactor = Math.floor(2 * (attacker.level ?? 5) / 5) + 2;
     let dmg = Math.floor(levelFactor * power * atk / def / 50) + 2;
 
-    const moveType = normType(move.type_name);
+    const moveType = normType(move.type_name ?? move.type);
     const atkTypes = (attacker.types || []).map(normType);
     if (atkTypes.includes(moveType)) {
       dmg *= 1.5;
@@ -585,39 +627,6 @@ export class BattleUI {
     return { damage: finalDmg, effectiveness, crit, missed: false };
   }
 
-  async _playAttackChoreography(attackerSide) {
-    const atkEl = attackerSide === 'player' ? this.elPlayerSprite : this.elEnemySprite;
-    const defEl = attackerSide === 'player' ? this.elEnemySprite : this.elPlayerSprite;
-    const fxEl = attackerSide === 'player' ? this.elEnemyFx : this.elPlayerFx;
-    const lungeCls = attackerSide === 'player' ? 'attack-lunge-player' : 'attack-lunge-enemy';
-
-    if (atkEl) {
-      atkEl.classList.remove('sprite-idle-player', 'sprite-idle-enemy', lungeCls);
-      void atkEl.offsetWidth;
-      atkEl.classList.add(lungeCls);
-    }
-    await sleep(160);
-
-    if (fxEl) {
-      fxEl.classList.remove('hidden');
-      void fxEl.offsetWidth;
-    }
-    if (defEl) {
-      defEl.classList.remove('hit-shake');
-      void defEl.offsetWidth;
-      defEl.classList.add('hit-shake');
-    }
-
-    await sleep(320);
-
-    if (atkEl) {
-      atkEl.classList.remove(lungeCls);
-      atkEl.classList.add(attackerSide === 'player' ? 'sprite-idle-player' : 'sprite-idle-enemy');
-    }
-    if (defEl) defEl.classList.remove('hit-shake');
-    if (fxEl) fxEl.classList.add('hidden');
-  }
-
   _chooseEnemyMove() {
     const usable = this.enemy.moves.filter((move) => (move.pp ?? 1) > 0);
     return usable[Math.floor(Math.random() * usable.length)] ||
@@ -633,26 +642,29 @@ export class BattleUI {
     const result = this._calcDamage(attacker, defender, move);
     const name = playerAttacks ? attacker.name : `${attacker.name} ${this.isTrainerBattle ? 'rival' : 'salvaje'}`;
     let msg = `¡${name} usó ${move.name}!`;
+    let statChange;
     if (result.missed) msg += ' ¡Pero falló!';
-    else if (!move.power) msg += ' ' + this._applyStatMove(attacker, defender, move);
-    else if (result.effectiveness === 0) msg += ` No afecta a ${defender.name}...`;
+    else if (!move.power || moveCategory(move) === 'status') {
+      msg += ' ' + this._applyStatMove(attacker, defender, move, (change) => { statChange ??= change; });
+    } else if (result.effectiveness === 0) msg += ` No afecta a ${defender.name}...`;
     else if (result.effectiveness > 1) msg += ' ¡Es muy eficaz!';
     else if (result.effectiveness < 1) msg += ' No es muy eficaz...';
     if (result.crit && result.damage) msg += ' ¡Golpe crítico!';
     this._setLog(msg);
+    if (result.damage || statChange) {
+      if (!await this.presentation.attack(side, describeMoveEffect(side, move, statChange))) return true;
+    }
     if (!result.damage) {
-      await sleep(750);
-      return false;
+      return !await this._pause(statChange ? 320 : 750);
     }
 
-    await this._playAttackChoreography(side);
     defender.hp = Math.max(0, defender.hp - result.damage);
     if (playerAttacks) this._renderEnemy();
     else {
       this._renderPlayer();
       this._renderParty();
     }
-    await sleep(260);
+    if (!await this._pause(260)) return true;
     if (defender.hp > 0) return false;
     if (playerAttacks) await this._enemyFainted();
     else await this._playerFainted();
@@ -669,15 +681,16 @@ export class BattleUI {
     this._renderMoves();
     let msg = `¡${this.enemy.name} se debilitó! ${p.name} ganó ${gain.gainedExp} Exp.`;
     if (gain.leveledUp) msg += ` ¡Subió al Nv. ${gain.newLevel}!`;
+    this._setLog(msg);
+    if (!await this.presentation.withdraw('enemy', true)) return;
     const next = this.enemyParty.find((mon) => mon.hp > 0);
     if (next) {
-      this._setLog(msg);
-      await sleep(850);
+      if (!await this._pause(470)) return;
       this.enemy = next;
       this.story?.registerPokedex(next, false);
       this._renderEnemy();
       this._setLog(`¡${this.trainerName} saca a ${next.name}!`);
-      await sleep(650);
+      await this.presentation.sendOut('enemy');
       return;
     }
     if (this.isTrainerBattle) {
@@ -688,15 +701,14 @@ export class BattleUI {
       }
     }
     this._setLog(msg);
-    await sleep(1150);
-    this.close({ outcome: 'win', enemy: this.enemy, leveledUp: this.leveledUp });
+    if (await this._pause(1150)) this.close({ outcome: 'win', enemy: this.enemy, leveledUp: this.leveledUp });
   }
 
   async _playerFainted() {
     const p = this.activePlayer;
     this.statStages.delete(p);
     this._setLog(`¡${p.name} se debilitó!`);
-    await sleep(800);
+    if (!await this.presentation.withdraw('player', true) || !await this._pause(420)) return;
     const next = this.party.findIndex((mon) => mon.hp > 0);
     if (next >= 0) {
       this.activePartyIndex = next;
@@ -704,17 +716,22 @@ export class BattleUI {
       this._renderMoves();
       this._renderParty();
       this._setLog(`¡Adelante, ${this.activePlayer.name}!`);
-      await sleep(650);
+      await this.presentation.sendOut('player');
     } else {
       this._setLog('¡No te quedan Pokémon! Tu equipo va a descansar...');
-      await sleep(1000);
+      if (!await this._pause(1000)) return;
       this.story?.healParty();
       this.close({ outcome: 'blackout' });
     }
   }
 
-  async _enemyTurn() {
+  async _finishEnemyTurn() {
+    const roster = this.enemyParty;
     await this._executeMove('enemy', this._chooseEnemyMove());
+    if (this.isActive && this.enemyParty === roster) {
+      this.turn++;
+      this.busy = false;
+    }
   }
 
   async useMove(moveIndex) {
@@ -723,6 +740,7 @@ export class BattleUI {
     if (!move || (move.pp ?? 1) <= 0) return;
     this.busy = true;
     this._setSubmenu('root');
+    const roster = this.enemyParty;
     const enemyMove = this._chooseEnemyMove();
     const actions = [['player', move], ['enemy', enemyMove]];
     if (!this._playerMovesFirst(move, enemyMove)) actions.reverse();
@@ -730,7 +748,7 @@ export class BattleUI {
       // A replacement has no queued action, even if the original actor selected a move.
       if (await this._executeMove(side, selected)) break;
     }
-    if (this.isActive) {
+    if (this.isActive && roster === this.enemyParty) {
       this.turn++;
       this.busy = false;
     }
@@ -754,21 +772,6 @@ export class BattleUI {
     this._renderBag();
 
     this._setLog('¡Has lanzado una Poké Ball!');
-    if (this.elPokeballAnim) {
-      this.elPokeballAnim.classList.remove('hidden', 'ball-throw', 'ball-wobble');
-      void this.elPokeballAnim.offsetWidth;
-      this.elPokeballAnim.classList.add('ball-throw');
-    }
-    await sleep(500);
-    this.elEnemySprite?.classList.add('captured');
-
-    if (this.elPokeballAnim) {
-      this.elPokeballAnim.classList.remove('ball-throw');
-      void this.elPokeballAnim.offsetWidth;
-      this.elPokeballAnim.classList.add('ball-wobble');
-    }
-    await sleep(1400);
-
     const maxHp = Math.max(1, this.enemy.max_hp);
     const curHp = Math.max(1, this.enemy.hp);
     const rate = Math.max(3, this.enemy.catch_rate ?? 120);
@@ -776,9 +779,8 @@ export class BattleUI {
     const prob = Math.min(0.98, Math.max(0.22, a / 255));
     const caught = Math.random() < prob;
 
+    if (!await this.presentation.capture(caught)) return;
     if (caught) {
-      this.elPokeballAnim?.classList.remove('ball-wobble');
-      this.elCaptureStars?.classList.remove('hidden');
       this._setLog(`¡Ya está! ¡${this.enemy.name} salvaje ha sido atrapado!`);
       this.story?.registerPokedex(this.enemy, true);
       if (this.party.length < 6) {
@@ -790,22 +792,14 @@ export class BattleUI {
           item: 'Ninguno',
         });
       }
-      await sleep(1050);
-      this.close({ outcome: 'caught', enemy: this.enemy });
+      if (await this._pause(1050)) this.close({ outcome: 'caught', enemy: this.enemy });
       return;
     }
 
-    this.elPokeballAnim?.classList.add('hidden');
-    this.elPokeballAnim?.classList.remove('ball-wobble');
-    this.elEnemySprite?.classList.remove('captured');
     this._setLog(`¡Oh, no! ¡${this.enemy.name} salvaje se escapó de la Poké Ball!`);
-    await sleep(750);
+    if (!await this._pause(750)) return;
 
-    await this._enemyTurn();
-    if (this.isActive) {
-      this.turn++;
-      this.busy = false;
-    }
+    await this._finishEnemyTurn();
   }
 
   async _useHealItem(type, amount, label) {
@@ -832,13 +826,9 @@ export class BattleUI {
     this._renderPlayer();
     this._renderParty();
     this._setLog(`¡Usaste ${label}! ${p.name} recuperó PS.`);
-    await sleep(750);
+    if (!await this._pause(750)) return;
 
-    await this._enemyTurn();
-    if (this.isActive) {
-      this.turn++;
-      this.busy = false;
-    }
+    await this._finishEnemyTurn();
   }
 
   async usePotion() {
@@ -856,19 +846,16 @@ export class BattleUI {
 
     this.busy = true;
     this._setSubmenu('root');
+    if (!await this.presentation.withdraw('player', false)) return;
     this.statStages.delete(this.activePlayer);
     this.activePartyIndex = idx;
     this._renderPlayer();
     this._renderMoves();
     this._renderParty();
     this._setLog(`¡Adelante, ${next.name}!`);
-    await sleep(700);
+    if (!await this.presentation.sendOut('player')) return;
 
-    await this._enemyTurn();
-    if (this.isActive) {
-      this.turn++;
-      this.busy = false;
-    }
+    await this._finishEnemyTurn();
   }
 
   async run() {
@@ -880,8 +867,7 @@ export class BattleUI {
     this.busy = true;
     this._setSubmenu('root');
     this._setLog('¡Escapaste sin problemas!');
-    await sleep(520);
-    this.close({ outcome: 'ran' });
+    if (await this._pause(520)) this.close({ outcome: 'ran' });
   }
 
   getState() {

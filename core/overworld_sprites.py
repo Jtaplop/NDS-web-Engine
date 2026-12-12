@@ -366,14 +366,20 @@ class OverworldSpritesStore:
             "frame_height": FRAME_H,
         }
 
-    def make_sheet_etag(self, sprite_id: int) -> str | None:
+    @staticmethod
+    def sheet_cache_key(sprite_id: int, running: bool = False) -> str:
+        if running and sprite_id in (0, DEFAULT_PLAYER_SPRITE_ID, FEMALE_PLAYER_SPRITE_ID):
+            return f"spr_{sprite_id}_run"
+        return f"spr_{sprite_id}"
+
+    def make_sheet_etag(self, sprite_id: int, running: bool = False) -> str | None:
         if self.cache is None:
             return None
-        return self.cache.make_etag("ow_sheets", f"spr_{sprite_id}")
+        return self.cache.make_etag("ow_sheets", self.sheet_cache_key(sprite_id, running))
 
-    def render_sheet_png(self, sprite_id: int) -> bytes:
-        """Render a normalized 96x128 (3x4 of 32x32) RGBA PNG sprite sheet for `sprite_id`."""
-        cache_key = f"spr_{sprite_id}"
+    def render_sheet_png(self, sprite_id: int, running: bool = False) -> bytes:
+        """Render a 96x128 sheet. Only the BW protagonists have a separate running cycle."""
+        cache_key = self.sheet_cache_key(sprite_id, running)
         if self.cache is not None:
             cached = self.cache.get_bytes("ow_sheets", cache_key)
             if cached is not None:
@@ -386,6 +392,12 @@ class OverworldSpritesStore:
             raise ValueError(f"Overworld sprite {sprite_id} (file_idx={rec['file_idx']}) has no textures")
 
         plan = _select_frame_plan(1 if is_bmd0 else len(btx.textures))
+        if (
+            running and eff_id in (DEFAULT_PLAYER_SPRITE_ID, FEMALE_PLAYER_SPRITE_ID)
+            and len(btx.textures) == 32 and btx.textures[0].name.startswith("t4x4hero.")
+        ):
+            # t4x4hero.13–24 repeat the N/S/W/E triplets in running poses.
+            plan = [[(index + 12, flip) for index, flip in row] for row in plan]
 
         # Decode each referenced texture index at most once
         decoded_cells: dict[tuple[int, bool], bytearray] = {}

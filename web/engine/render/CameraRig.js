@@ -1,10 +1,13 @@
 /**
  * CameraRig - Authentic Nintendo DS Gen 5 Camera Controller
- * Classic DS follow locks tightly onto player position (fov: 28, dist: 235, pitch: 0.86);
+ * Classic DS follow locks to the player with a narrow lens and fixed room/field framing.
  * Free 3D Orbit and Top-Down Aerial keep smooth damping.
  */
 
 import * as THREE from '../../vendor/three-diorama.js';
+
+const FIELD = { distance: 248, pitch: 0.78 };
+const ROOM = { distance: 208, pitch: 0.88 };
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -18,10 +21,10 @@ export class CameraRig {
     this.freeYaw = 0.0;
     this.freePitch = 0.68;
     this.activeYaw = 0.0;
-    this.activePitch = 0.86;
+    this.activePitch = FIELD.pitch;
 
-    this._currentDist = 235.0;
-    this._currentPitch = 0.86;
+    this._currentDist = FIELD.distance;
+    this._currentPitch = FIELD.pitch;
     this._currentFov = 28.0;
     this._initialized = false;
 
@@ -117,7 +120,6 @@ export class CameraRig {
       cameraMode = 'classic',
       cameraZoom = 1.0,
       inInterior = false,
-      activeChunks = [],
     } = options;
 
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
@@ -141,9 +143,9 @@ export class CameraRig {
       desiredYaw = this.freeYaw;
       desiredFov = 38;
     } else {
-      // Authentic Nintendo DS Pokemon Black Gen 5 camera parameters
-      desiredDist = 235.0 * cameraZoom;
-      desiredPitch = 0.86;
+      const preset = inInterior ? ROOM : FIELD;
+      desiredDist = preset.distance * cameraZoom;
+      desiredPitch = preset.pitch;
       desiredYaw = 0;
       desiredFov = 28;
     }
